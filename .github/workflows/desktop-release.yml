@@ -44,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check licence public key
+        shell: bash
         run: |
           set -eu
           if [ -z "${MULTIPUSH_LICENSE_PUBLIC_KEY:-}" ]; then
