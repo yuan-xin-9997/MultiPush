@@ -1,6 +1,6 @@
 {
   "name": "multipush-desktop",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "private": true,
   "description": "MultiPush 多平台智能发布系统本地桌面版（Windows / macOS）",
   "author": "yuan.xin",

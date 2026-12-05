@@ -30,9 +30,9 @@ import type {
   VideoExport,
   VideoMaterial,
 } from '@shared/types'
-import { api, absoluteUrl, getAuthToken } from '@/lib/api'
+import { api, absoluteUrl } from '@/lib/api'
 import { getErrorMessage } from '@/lib/errors'
-import { cn, downloadBlob, escapeHtml, formatBytes, formatDateTime, safeFilename } from '@/lib/utils'
+import { cn, escapeHtml, formatBytes, formatDateTime } from '@/lib/utils'
 import EmptyState from '@/components/EmptyState'
 import MediaPicker from '@/components/MediaPicker'
 import './video.css'
@@ -142,7 +142,6 @@ export default function VideoWorkspacePage() {
   const [dragActive, setDragActive] = useState(false)
   const [exports, setExports] = useState<VideoExport[]>([])
   const [exporting, setExporting] = useState(false)
-  const [downloadingClipId, setDownloadingClipId] = useState<string | null>(null)
   const [exportsOpen, setExportsOpen] = useState(false)
   const [studioOpening, setStudioOpening] = useState(false)
 
@@ -432,36 +431,14 @@ export default function VideoWorkspacePage() {
     }
   }, [])
 
-  function downloadMaterialFile(material: VideoMaterial) {
-    if (!material.media) return
+  function downloadMediaFile(media: MediaAsset | null) {
+    if (!media) return
     const anchor = document.createElement('a')
-    anchor.href = absoluteUrl(material.media.url)
-    anchor.download = material.media.originalName || material.media.filename
+    anchor.href = absoluteUrl(media.url)
+    anchor.download = media.originalName || media.filename
     document.body.appendChild(anchor)
     anchor.click()
     anchor.remove()
-  }
-
-  async function downloadClip(clip: VideoClipDetail, index: number) {
-    if (!clip.media || downloadingClipId || !id) return
-    setDownloadingClipId(clip.id)
-    try {
-      const token = getAuthToken()
-      const response = await fetch(absoluteUrl(`/api/contents/${id}/video/clips/${clip.id}/download`), {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      })
-      if (!response.ok) {
-        const body = await response.json().catch(() => null) as { message?: string } | null
-        throw new Error(body?.message || `下载失败（HTTP ${response.status}）`)
-      }
-      const blob = await response.blob()
-      downloadBlob(`${safeFilename(title || '视频')}-片段${index + 1}.mp4`, blob)
-      toast.success('片段已开始下载')
-    } catch (error) {
-      toast.error(getErrorMessage(error, '下载片段失败'))
-    } finally {
-      setDownloadingClipId(null)
-    }
   }
 
   const switchMode = useCallback((next: WorkspaceMode) => {
@@ -1209,6 +1186,7 @@ export default function VideoWorkspacePage() {
                           <div className="video-material-meta">
                             <span>{formatSeconds(material.media?.duration)}</span>
                             {material.media?.width && material.media?.height ? <span>{material.media.width}×{material.media.height}</span> : null}
+                            {material.media ? <span>{formatBytes(material.media.size)}</span> : null}
                             {inTimeline ? <span className="video-material-badge">已在时间线</span> : null}
                           </div>
                         </div>
@@ -1217,8 +1195,8 @@ export default function VideoWorkspacePage() {
                             type="button"
                             className="btn btn-sm"
                             disabled={!material.media}
-                            onClick={(event) => { event.stopPropagation(); downloadMaterialFile(material) }}
-                            title="下载这个素材片段"
+                            onClick={(event) => { event.stopPropagation(); downloadMediaFile(material.media) }}
+                            title="下载原始素材文件"
                           >
                             <Download size={13} /> 下载
                           </button>
@@ -1337,12 +1315,12 @@ export default function VideoWorkspacePage() {
                         <button
                           type="button"
                           className="icon-btn"
-                          onClick={(event) => { event.stopPropagation(); void downloadClip(clip, index) }}
-                          disabled={!clip.media || downloadingClipId === clip.id}
-                          aria-label="下载片段"
-                          title="按入点/出点下载这个片段"
+                          onClick={(event) => { event.stopPropagation(); downloadMediaFile(clip.media) }}
+                          disabled={!clip.media}
+                          aria-label="下载原素材"
+                          title="下载该片段的原始素材文件"
                         >
-                          {downloadingClipId === clip.id ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}
+                          <Download size={14} />
                         </button>
                         <button type="button" className="icon-btn" onClick={(event) => { event.stopPropagation(); moveClip(index, -1) }} disabled={index === 0} aria-label="上移片段">
                           <ChevronUp size={14} />

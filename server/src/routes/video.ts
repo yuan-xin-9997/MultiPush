@@ -1,4 +1,3 @@
-import { rmSync } from 'node:fs'
 import { Router } from 'express'
 import type { RequestHandler } from 'express'
 import { currentUser } from '../auth'
@@ -35,21 +34,6 @@ export function createVideoRouter(database: Database, video: VideoService, requi
       const input = parseInput(videoTimelineSchema, req.body)
       const project = await video.saveTimeline(user.id, req.params.id, input.clips)
       res.json({ project })
-    }),
-  )
-
-  router.get(
-    '/contents/:id/video/clips/:clipId/download',
-    requireAuth,
-    asyncHandler(async (req, res) => {
-      const user = currentUser(req)
-      const file = await video.renderClip(user.id, req.params.id, req.params.clipId)
-      res.download(file.path, file.filename, (error) => {
-        rmSync(file.path, { force: true })
-        if (error && !res.headersSent) {
-          res.status(500).json({ error: 'download_failed', message: '片段下载失败，请稍后重试' })
-        }
-      })
     }),
   )
 

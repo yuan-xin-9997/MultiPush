@@ -297,58 +297,6 @@ export class VideoService {
     }))
   }
 
-  /**
-   * Render one trimmed timeline clip to a temporary mp4 for download. Uses the
-   * same normalisation pipeline as the full export so the downloaded segment
-   * matches what the final video will contain.
-   */
-  async renderClip(userId: string, contentId: string, clipId: string): Promise<{ path: string; filename: string }> {
-    const project = await this.getProject(userId, contentId)
-    const index = project.clips.findIndex((clip) => clip.id === clipId)
-    if (index < 0) throw notFound('片段不存在')
-    const clip = project.clips[index]
-    const media = clip.media
-    if (!media) throw notFound('片段素材不存在')
-    const source = this.mediaPath(media.filename)
-    if (!existsSync(source)) throw notFound('素材文件已丢失')
-
-    const capability = await this.capability()
-    if (!capability.ffmpeg) {
-      throw new ApiError(503, 'ffmpeg_missing', '服务器未安装 ffmpeg，无法按片段下载，请安装后重试')
-    }
-
-    const probe = await this.probeFile(source)
-    const sourceDuration = probe?.duration ?? clip.duration ?? media.duration ?? clip.trimDuration
-    if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) {
-      throw new ApiError(400, 'invalid_clip', '无法读取片段时长')
-    }
-    const trimStart = Math.max(0, Math.min(clip.trimStart, sourceDuration - MIN_CLIP_SECONDS))
-    const trimEnd = clip.trimEnd === null ? null : Math.min(clip.trimEnd, sourceDuration)
-    if ((trimEnd ?? sourceDuration) - trimStart < MIN_CLIP_SECONDS) {
-      throw new ApiError(400, 'invalid_clip', '片段有效时长过短')
-    }
-    const width = Math.max(2, Math.round((probe?.width ?? media.width ?? 1280) / 2) * 2)
-    const height = Math.max(2, Math.round((probe?.height ?? media.height ?? 720) / 2) * 2)
-    const hasAudio = probe?.hasAudio ?? true
-    const directory = path.join(this.config.dataDir, 'video-clips')
-    mkdirSync(directory, { recursive: true })
-    const output = path.join(directory, `${randomUUID()}.mp4`)
-    const args = buildSegmentArgs({
-      ffmpegPath: this.ffmpegPath,
-      source,
-      trimStart,
-      trimEnd,
-      fallbackDuration: sourceDuration,
-      hasAudio,
-      width,
-      height,
-      output,
-    })
-    await runCommand(this.ffmpegPath, args, 30 * 60 * 1000)
-    const title = this.database.getContentSummary(userId, contentId)?.title ?? '视频'
-    return { path: output, filename: `${safeDownloadName(title)}-片段${index + 1}.mp4` }
-  }
-
   private async runExport(userId: string, exportId: string): Promise<void> {
     const record = this.database.getVideoExport(userId, exportId)
     if (!record) return
@@ -592,11 +540,6 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
     input.output,
   )
   return args
-}
-
-function safeDownloadName(value: string): string {
-  const cleaned = value.replace(/[\\/:*?"<>|\r\n]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80)
-  return cleaned || '视频'
 }
 
 function trimNumber(value: number): string {
