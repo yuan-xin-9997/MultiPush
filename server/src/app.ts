@@ -17,6 +17,9 @@ import { createContentsRouter } from './routes/contents'
 import { createMediaRouter } from './routes/media'
 import { createRendersRouter } from './routes/renders'
 import { createMetaRouter } from './routes/meta'
+import { createLicenseRouter } from './routes/license'
+import { LocalLicenseManager } from './license/local'
+import { createLicenseGate } from './license/gate'
 import { createUploadsRouter } from './static'
 import { errorHandler } from './errors'
 import { WechatService } from './wechat'
@@ -213,6 +216,11 @@ export function createApp(config: AppConfig, database: Database, wechatDriver?: 
   app.use(express.urlencoded({ extended: false, limit: '2mb' }))
 
   const requireAuth = createRequireAuth(database, config.jwtSecret)
+
+  const localLicense = new LocalLicenseManager(config)
+  app.locals.license = localLicense
+  app.use('/api/license', createLicenseRouter(database, config, localLicense))
+  if (config.licenseRequired) app.use('/api', createLicenseGate(localLicense))
 
   app.use('/uploads', createUploadsRouter(config.uploadsDir))
   app.use('/api/auth', createAuthRouter(database, config, requireAuth))

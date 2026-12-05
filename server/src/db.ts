@@ -22,6 +22,7 @@ import type {
   RichTextJson,
   User,
   InviteCode,
+  LicenseKind,
   VideoClip,
   VideoClipDetail,
   VideoExport,
@@ -528,6 +529,36 @@ export class InviteCodeError extends Error {
   constructor(readonly reason: InviteCodeFailure) { super(reason) }
 }
 
+export type LicenseFailure = 'invalid' | 'revoked' | 'expired' | 'seat_limit'
+export class LicenseActivationError extends Error {
+  constructor(readonly reason: LicenseFailure) { super(reason) }
+}
+
+export interface LicenseRecord {
+  id: string
+  keyHash: string
+  keyHint: string
+  note: string
+  edition: string
+  kind: LicenseKind
+  maxActivations: number
+  expiresAt: string | null
+  revokedAt: string | null
+  createdAt: string
+  lastUsedAt: string | null
+  createdBy: string | null
+}
+
+export interface LicenseActivationRecord {
+  id: string
+  licenseId: string
+  machineCode: string
+  appVersion: string
+  platform: string
+  activatedAt: string
+  lastSeenAt: string | null
+}
+
 export class Database {
   private readonly database: DatabaseSync
   private closed = false
@@ -583,6 +614,35 @@ export class Database {
         last_used_at TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_invite_codes_created ON invite_codes(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS licenses (
+        id TEXT PRIMARY KEY,
+        key_hash TEXT NOT NULL UNIQUE,
+        key_hint TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        edition TEXT NOT NULL DEFAULT 'desktop',
+        kind TEXT NOT NULL CHECK (kind IN ('standard', 'legacy', 'trial')),
+        max_activations INTEGER NOT NULL DEFAULT 1,
+        expires_at TEXT,
+        revoked_at TEXT,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_licenses_created ON licenses(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS license_activations (
+        id TEXT PRIMARY KEY,
+        license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE CASCADE,
+        machine_code TEXT NOT NULL,
+        app_version TEXT NOT NULL DEFAULT '',
+        platform TEXT NOT NULL DEFAULT '',
+        activated_at TEXT NOT NULL,
+        last_seen_at TEXT,
+        revoked_at TEXT,
+        UNIQUE (license_id, machine_code)
+      );
+      CREATE INDEX IF NOT EXISTS idx_license_activations_license ON license_activations(license_id, activated_at DESC);
 
       CREATE TABLE IF NOT EXISTS books (
         id TEXT PRIMARY KEY,
@@ -1746,6 +1806,161 @@ export class Database {
       this.run('UPDATE invite_codes SET used_count = used_count + 1, last_used_at = ? WHERE id = ?', [nowIso(), text(row.id)])
       return this.createUser(values)
     })
+  }
+
+  // ------------------------------------------------------------------ licences
+
+  private mapLicense(row: Row): LicenseRecord {
+    return {
+      id: text(row.id),
+      keyHash: text(row.key_hash),
+      keyHint: text(row.key_hint),
+      note: text(row.note),
+      edition: text(row.edition),
+      kind: text(row.kind) as LicenseKind,
+      maxActivations: numberValue(row.max_activations),
+      expiresAt: nullableText(row.expires_at),
+      revokedAt: nullableText(row.revoked_at),
+      createdAt: text(row.created_at),
+      lastUsedAt: nullableText(row.last_used_at),
+      createdBy: nullableText(row.created_by),
+    }
+  }
+
+  private mapLicenseActivation(row: Row): LicenseActivationRecord {
+    return {
+      id: text(row.id),
+      licenseId: text(row.license_id),
+      machineCode: text(row.machine_code),
+      appVersion: text(row.app_version),
+      platform: text(row.platform),
+      activatedAt: text(row.activated_at),
+      lastSeenAt: nullableText(row.last_seen_at),
+    }
+  }
+
+  createLicense(values: {
+    keyHash: string
+    keyHint: string
+    note: string
+    kind: LicenseKind
+    edition: string
+    maxActivations: number
+    expiresAt: string | null
+    createdBy: string | null
+  }): LicenseRecord {
+    const id = randomUUID()
+    this.run(
+      `INSERT INTO licenses (id, key_hash, key_hint, note, edition, kind, max_activations, expires_at, revoked_at, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      [
+        id,
+        values.keyHash,
+        values.keyHint,
+        values.note,
+        values.edition,
+        values.kind,
+        values.maxActivations,
+        values.expiresAt,
+        values.createdBy,
+        nowIso(),
+      ],
+    )
+    const row = this.get('SELECT * FROM licenses WHERE id = ?', [id])
+    if (!row) throw new Error('Failed to create licence')
+    return this.mapLicense(row)
+  }
+
+  findLicenseByKeyHash(keyHash: string): LicenseRecord | null {
+    const row = this.get('SELECT * FROM licenses WHERE key_hash = ? LIMIT 1', [keyHash])
+    return row ? this.mapLicense(row) : null
+  }
+
+  findLicenseById(id: string): LicenseRecord | null {
+    const row = this.get('SELECT * FROM licenses WHERE id = ? LIMIT 1', [id])
+    return row ? this.mapLicense(row) : null
+  }
+
+  listLicenseActivations(licenseId: string): LicenseActivationRecord[] {
+    return this.all(
+      'SELECT * FROM license_activations WHERE license_id = ? ORDER BY activated_at DESC, rowid DESC',
+      [licenseId],
+    ).map((row) => this.mapLicenseActivation(row))
+  }
+
+  listLicenses(limit = 100): Array<LicenseRecord & { activations: LicenseActivationRecord[] }> {
+    return this.all('SELECT * FROM licenses ORDER BY created_at DESC, rowid DESC LIMIT ?', [limit])
+      .map((row) => this.mapLicense(row))
+      .map((license) => ({ ...license, activations: this.listLicenseActivations(license.id) }))
+  }
+
+  /**
+   * Bind a machine to a licence atomically. Re-activating the same machine is
+   * idempotent and does not consume another seat.
+   */
+  activateLicense(input: {
+    keyHash: string
+    machineCode: string
+    appVersion: string
+    platform: string
+  }): { license: LicenseRecord; activation: LicenseActivationRecord } {
+    return this.transaction(() => {
+      const row = this.get('SELECT * FROM licenses WHERE key_hash = ? LIMIT 1', [input.keyHash])
+      if (!row) throw new LicenseActivationError('invalid')
+      const license = this.mapLicense(row)
+      if (license.revokedAt) throw new LicenseActivationError('revoked')
+      if (license.expiresAt && Date.parse(license.expiresAt) <= Date.now()) throw new LicenseActivationError('expired')
+
+      const existing = this.get(
+        'SELECT * FROM license_activations WHERE license_id = ? AND machine_code = ? AND revoked_at IS NULL LIMIT 1',
+        [license.id, input.machineCode],
+      )
+      if (existing) {
+        const now = nowIso()
+        this.run(
+          'UPDATE license_activations SET last_seen_at = ?, app_version = ?, platform = ? WHERE id = ?',
+          [now, input.appVersion, input.platform, text(existing.id)],
+        )
+        this.run('UPDATE licenses SET last_used_at = ? WHERE id = ?', [now, license.id])
+        const refreshed = this.get('SELECT * FROM license_activations WHERE id = ?', [text(existing.id)])
+        if (!refreshed) throw new Error('Failed to refresh activation')
+        return { license, activation: this.mapLicenseActivation(refreshed) }
+      }
+
+      const used = numberValue(
+        this.get(
+          'SELECT COUNT(*) AS count FROM license_activations WHERE license_id = ? AND revoked_at IS NULL',
+          [license.id],
+        )?.count,
+      )
+      if (used >= license.maxActivations) throw new LicenseActivationError('seat_limit')
+
+      const activationId = randomUUID()
+      const now = nowIso()
+      this.run(
+        `INSERT INTO license_activations (id, license_id, machine_code, app_version, platform, activated_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [activationId, license.id, input.machineCode, input.appVersion, input.platform, now, now],
+      )
+      this.run('UPDATE licenses SET last_used_at = ? WHERE id = ?', [now, license.id])
+      const activation = this.get('SELECT * FROM license_activations WHERE id = ?', [activationId])
+      if (!activation) throw new Error('Failed to create activation')
+      return { license, activation: this.mapLicenseActivation(activation) }
+    })
+  }
+
+  setLicenseRevoked(id: string, revoked: boolean): LicenseRecord | null {
+    const changed = this.run('UPDATE licenses SET revoked_at = ? WHERE id = ?', [revoked ? nowIso() : null, id])
+    if (changed === 0) return null
+    return this.findLicenseById(id)
+  }
+
+  clearLicenseActivations(licenseId: string): number {
+    return this.run('DELETE FROM license_activations WHERE license_id = ?', [licenseId])
+  }
+
+  removeLicenseActivation(licenseId: string, activationId: string): boolean {
+    return this.run('DELETE FROM license_activations WHERE license_id = ? AND id = ?', [licenseId, activationId]) > 0
   }
 
   updateUserProfile(userId: string, values: UpdateProfileValues): User | null {

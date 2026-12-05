@@ -147,7 +147,7 @@ export interface ContentEnhancer {
 
 ## 本地桌面版
 
-`desktop/` 是独立的 Electron 包（不在 npm workspaces 中）。它把现有前端、Express 后端和 SQLite 一起装进安装包，完全在本机运行：
+`desktop/` 是独立的 Electron 包（不在 npm workspaces 中）。它把现有前端、Express 后端和 SQLite 一起装进安装包；除首次许可证激活需联网一次外，完全在本机运行：
 
 ```
 Electron 主进程
@@ -161,7 +161,7 @@ Express + node:sqlite → <userData>/data/multipush.sqlite + uploads/
 ```
 
 - 后端由 `server/src/server.ts` 的 `startMultiPushServer()` 启动；`server/src/index.ts` 仍是 CLI/Jenkins 入口，两者复用同一套路由、渲染和发布逻辑。
-- 桌面模式 `desktopMode=true`：只监听 `127.0.0.1`，校验 Host / Origin / `Sec-Fetch-Site`；注册不需要邮箱验证码，避免依赖 SMTP。
+- 桌面模式 `desktopMode=true`：只监听 `127.0.0.1`，校验 Host / Origin / `Sec-Fetch-Site`；注册不需要邮箱验证码，避免依赖 SMTP；打包版还需要有效许可证，未激活时 `/api` 只放行许可证与健康检查接口（见 [LICENSING.md](./LICENSING.md)）。
 - 主窗口 `nodeIntegration=false`、`contextIsolation=true`、`sandbox=true`；本地页面仍是普通 Web 安全模型。
 - 素材、账号、会话和发布记录全部保存在 `userData/data`，升级/卸载不自动删除。
 - 自动发布复用本机 Chrome / Edge；没有浏览器时只影响自动发布，不影响编辑、渲染和导出。微博、今日头条网页登录与发布同样依赖浏览器。

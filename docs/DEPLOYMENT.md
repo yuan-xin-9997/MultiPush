@@ -132,6 +132,17 @@ sudo chmod 600 /opt/MultiPush/.env
 
 `EnvironmentFile` 使用 systemd 语法，不是 shell 脚本：不要写 `export`；含空格的值需要加引号。`.env` 中的同名变量会覆盖 unit 的 `Environment=` 设置，因此不要随意修改 `PORT`/`DATA_DIR`/`WEB_DIST`。
 
+**桌面版许可证（可选）**：给桌面版签发许可证需要在这台服务器上配置 Ed25519 私钥：
+
+```bash
+sudo -u jenkins tee -a /opt/MultiPush/.env >/dev/null
+# 粘贴一行：
+# LICENSE_PRIVATE_KEY=<.license-keys/private-key.b64 的内容>
+sudo systemctl restart multipush.service
+```
+
+密钥生成、公钥内嵌、发证与重置流程见 [LICENSING.md](./LICENSING.md)。未配置私钥时激活接口返回 503，线上其他功能不受影响。私钥只保存在 `.env`（600），不要提交到仓库或写进 Jenkins 日志。
+
 ### 3.4 安装 systemd unit
 
 从仓库检出目录安装（不要从 `/opt/MultiPush/JenkinsConfig` 找，部署脚本只同步 `health.mjs` 到生产目录）：

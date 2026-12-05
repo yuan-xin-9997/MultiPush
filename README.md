@@ -50,7 +50,7 @@
 - **AI 高可用**：服务器可配置多个提供商，每个提供商多个 API Key；额度不足、失效或限流时自动轮换 Key；整个提供商不可用时按有序链回退，并通过模型等价映射保持模型能力；每个提供商可单独开关“多 Key 高可用”，每个 Key 可停用；Key/提供商冷却与定期探活、切换审计和每次请求的实际路由均可在设置页查看。详见 [AI 创作说明](docs/AI_CREATION.md#大模型配置与高可用)。
 - **统一设置页**：导航新增「设置」，集中管理个人资料/密码、账号级大模型配置和服务器提供商池（提供商、多个 Key、每 Key 接口地址、高可用开关、模型映射、冷却与探活参数）；保存后立即生效，无需重启服务。
 - **批量任务**：内容库多选后支持批量渲染和批量发布；任务在服务端顺序执行并持久保存进度，可查看每篇内容的排版、发布状态和失败原因。
-- **本地桌面版**：Electron 客户端支持 Windows 10+（x64）与 macOS（Intel / Apple Silicon 通用包），内置前端、Node 后端与 SQLite，完全在本机运行；首次启动直接注册本地账号，无需服务器、SMTP 或邮箱验证码。
+- **本地桌面版**：Electron 客户端支持 Windows 10+（x64）与 macOS（Intel / Apple Silicon 通用包），内置前端、Node 后端与 SQLite；除首次许可证激活需联网一次外完全在本机运行。激活后直接注册本地账号，无需服务器、SMTP 或邮箱验证码。
 - **安全与登录保护**：账号隔离、登录限速、两步验证、SSRF 防护与 AI 额度说明见 [docs/SECURITY.md](docs/SECURITY.md)。
 
 - **图注修复说明**：见 [docs/FIGURE_CAPTION_FIX.md](docs/FIGURE_CAPTION_FIX.md) 与 [CHANGELOG.md](CHANGELOG.md)。
@@ -82,9 +82,10 @@ npm run dev
 
 ### 本地桌面版
 
-Windows 和 macOS 安装包发布在 [GitHub Releases](https://github.com/yuan-xin-9997/MultiPush/releases/latest)。安装后完全本地运行：后端、前端、SQLite 数据库和上传文件都在本机，不依赖 `publish.yuan-xin.top` 或任何远程服务器。首次启动直接注册本地账号，不需要配置 SMTP。
+Windows 和 macOS 安装包发布在 [GitHub Releases](https://github.com/yuan-xin-9997/MultiPush/releases/latest)。安装后除首次激活外完全本地运行：后端、前端、SQLite 数据库和上传文件都在本机。首次激活需联网一次校验许可证，之后不依赖 `publish.yuan-xin.top` 或任何远程服务器；激活后再注册本地账号，不需要配置 SMTP。许可证说明见 [docs/LICENSING.md](docs/LICENSING.md)。
 
 ```bash
+npm run license:keygen        # 生成桌面版许可证签名密钥（发布前配置，详见 docs/LICENSING.md）
 npm run desktop:install       # 安装 Electron / electron-builder / playwright-core
 npm run desktop:build         # 构建桌面端内置的前端与后端
 npm run desktop:dev           # 构建并启动本地桌面版

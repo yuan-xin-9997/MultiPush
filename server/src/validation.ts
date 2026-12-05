@@ -44,6 +44,33 @@ export const updateInviteCodeSchema = z.object({
   active: z.boolean(),
 })
 
+const machineCodeSchema = z
+  .string()
+  .trim()
+  .regex(/^MP(-[A-Z0-9]{4}){4}$/i, '机器码格式无效')
+
+export const desktopActivateLicenseSchema = z.object({
+  key: z.string().trim().min(8, '请输入许可证密钥').max(64, '许可证密钥过长'),
+}).strict()
+
+export const activateLicenseSchema = z.object({
+  key: z.string().trim().min(8, '请输入许可证密钥').max(64, '许可证密钥过长'),
+  machineCode: machineCodeSchema,
+  appVersion: z.string().trim().max(32).optional(),
+  platform: z.string().trim().max(32).optional(),
+}).strict()
+
+export const updateLicenseRevokedSchema = z.object({
+  revoked: z.boolean(),
+})
+
+export const createLicenseSchema = z.object({
+  note: z.string().trim().max(200, '备注最多 200 个字符').optional(),
+  kind: z.enum(['standard', 'legacy', 'trial']).optional(),
+  maxActivations: z.number().int().min(1, '至少允许 1 台机器').max(100, '最多允许 100 台机器').optional(),
+  expiresAt: z.string().datetime({ offset: true, message: '有效期格式无效' }).nullable().optional(),
+}).strict()
+
 /** Local desktop accounts are not backed by SMTP, so no verification code is required. */
 export const desktopRegisterSchema = registerSchema.extend({
   code: z.string().max(16).optional(),

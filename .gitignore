@@ -23,3 +23,6 @@ ai-providers.json
 
 # Generated publisher session encryption keys (must stay local)
 **/.*-session-key
+
+# Ed25519 licence signing keys (must stay local)
+.license-keys/

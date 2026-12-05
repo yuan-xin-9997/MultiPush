@@ -44,6 +44,14 @@ export interface AppConfig {
   trustProxy: boolean | number | string
   /** Registration requires a valid invite code (production unless explicitly bypassed). */
   inviteCodeRequired: boolean
+  /** Desktop only: require a valid local licence before serving user APIs. */
+  licenseRequired: boolean
+  /** Hosted licence service used for the one-time activation. */
+  licenseServerUrl: string
+  /** Ed25519 SPKI public key (base64) used to verify offline licence tokens. */
+  licensePublicKey: string
+  /** Ed25519 PKCS8 private key (base64); only the hosted licence service needs it. */
+  licensePrivateKey: string | null
   version: string
 }
 
@@ -66,10 +74,15 @@ export interface ConfigOverrides {
   allowPrivateNetwork?: boolean
   trustProxy?: boolean | number | string
   inviteCodeBypass?: boolean
+  licenseRequired?: boolean
+  licenseServerUrl?: string
+  licensePublicKey?: string
+  licensePrivateKey?: string | null
 }
 
 const DEFAULT_PORT = 34080
 const DEFAULT_HOST = '0.0.0.0'
+export const DEFAULT_LICENSE_SERVER_URL = 'https://publish.yuan-xin.top'
 const DEFAULT_COLOR = '#00b96b'
 
 function trimmedEnv(name: string): string | null {
@@ -235,6 +248,22 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
     nodeEnv === 'test' ||
     nodeEnv === 'development'
 
+  // Desktop installs use the same server bundle as the hosted service, but run
+  // with NODE_ENV=production. Invite codes protect public registration on the
+  // hosted service only; a local copy is gated by the desktop licence instead.
+  const inviteCodeRequired = !desktopMode && nodeEnv === 'production' && !inviteCodeBypass
+  const licenseRequired = overrides.licenseRequired ?? (trimmedEnv('MULTIPUSH_LICENSE_ENFORCE') === '1')
+  const licenseServerUrl =
+    overrides.licenseServerUrl ?? trimmedEnv('MULTIPUSH_LICENSE_SERVER') ?? DEFAULT_LICENSE_SERVER_URL
+  // Static member access so `scripts/build-desktop.mjs` can inline the public
+  // key into the packaged client at build time (esbuild `define`).
+  const inlinedLicensePublicKey = process.env.MULTIPUSH_LICENSE_PUBLIC_KEY
+  const licensePublicKey =
+    overrides.licensePublicKey ?? (typeof inlinedLicensePublicKey === 'string' ? inlinedLicensePublicKey.trim() : '')
+  const licensePrivateKey = overrides.licensePrivateKey !== undefined
+    ? overrides.licensePrivateKey
+    : trimmedEnv('LICENSE_PRIVATE_KEY')
+
   const loadedProviders = loadAiProviders(dataDir, {
     ...(overrides.aiProviders !== undefined ? { override: overrides.aiProviders } : {}),
     defaults: aiDefaults,
@@ -284,7 +313,11 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
     aiPoolDailyTokens: overrides.aiPoolDailyTokens ?? parseNonNegativeInt(trimmedEnv('AI_POOL_DAILY_TOKENS'), 0),
     allowPrivateNetwork: overrides.allowPrivateNetwork ?? (trimmedEnv('MULTIPUSH_ALLOW_PRIVATE_NETWORK') === '1' || desktopMode || nodeEnv !== 'production'),
     trustProxy: overrides.trustProxy ?? parseTrustProxy(trimmedEnv('TRUST_PROXY'), nodeEnv === 'production'),
-    inviteCodeRequired: nodeEnv === 'production' && !inviteCodeBypass,
+    inviteCodeRequired,
+    licenseRequired,
+    licenseServerUrl,
+    licensePublicKey,
+    licensePrivateKey,
     version: typeof packageJson.version === 'string' ? packageJson.version : '1.0.0',
   }
 }

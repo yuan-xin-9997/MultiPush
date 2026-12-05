@@ -224,7 +224,7 @@ Windows 和 macOS 用户可以从 [GitHub Releases](https://github.com/yuan-xin-
 - Windows：`MultiPush-Setup-<version>-x64.exe`（安装版）或 `MultiPush-Portable-<version>-x64.exe`（便携版）。
 - macOS：`MultiPush-<version>-universal.dmg`，同时支持 Intel 和 Apple Silicon。
 
-本地桌面版**完全在这台电脑上运行**：内置前端、Node 后端和 SQLite，不需要连接 `publish.yuan-xin.top` 或其他服务器，也不需要配置 SMTP。第一次启动直接点击「立即注册」，邮箱只作为本地账号标识，不会发送验证码。
+本地桌面版**除首次激活外完全在这台电脑上运行**：内置前端、Node 后端和 SQLite，不需要配置 SMTP。第一次启动先在激活页输入许可证（需联网一次），激活后不再连接 `publish.yuan-xin.top` 或其他服务器，再点击「立即注册」；邮箱只作为本地账号标识，不会发送验证码。换电脑时联系作者重置绑定。
 
 数据保存在：
 

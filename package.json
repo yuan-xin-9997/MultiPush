@@ -1,6 +1,6 @@
 {
   "name": "multipush",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "MultiPush - 多平台智能发布系统",
   "workspaces": [
@@ -47,7 +47,8 @@
     "smoke:assets": "npm run build && node scripts/smoke-assets-ui.mjs",
     "smoke:media-picker": "npm run build && node scripts/smoke-media-picker-ui.mjs",
     "smoke:v2ex": "npm run build && node scripts/smoke-v2ex-ui.mjs",
-    "smoke:bilibili": "npm run build && node scripts/smoke-bilibili-ui.mjs"
+    "smoke:bilibili": "npm run build && node scripts/smoke-bilibili-ui.mjs",
+    "license:keygen": "node scripts/license-keygen.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

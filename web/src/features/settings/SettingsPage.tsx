@@ -1,15 +1,17 @@
 import { useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Activity, Bot, ShieldCheck, Ticket, UserRound } from 'lucide-react'
+import { Activity, Bot, KeyRound, ShieldCheck, Ticket, UserRound } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
+import { useServerInfo } from '@/contexts/ServerContext'
 import AccountSettings from './AccountSettings'
 import InviteCodesSettings from './InviteCodesSettings'
 import AiModelSettings from './AiModelSettings'
 import ProviderSettings from './ProviderSettings'
 import AiUsageSettings from './AiUsageSettings'
+import LicenseSettings from './LicenseSettings'
 import './settings.css'
 
-type TabId = 'account' | 'ai' | 'providers' | 'invites' | 'usage'
+type TabId = 'account' | 'ai' | 'providers' | 'invites' | 'usage' | 'licenses'
 
 type SettingsTab = { id: TabId; label: string; description: string; icon: typeof UserRound }
 
@@ -21,11 +23,13 @@ const BASE_TABS: SettingsTab[] = [
 
 const ADMIN_TABS: SettingsTab[] = [
   { id: 'invites', label: '邀请码', description: '注册邀请码与使用限制', icon: Ticket },
+  { id: 'licenses', label: '许可证', description: '桌面版授权、绑定与重置', icon: KeyRound },
   { id: 'usage', label: 'AI 用量', description: '按账号统计大模型消耗', icon: Activity },
 ]
 
-function normalizeTab(value: string | null, admin: boolean): TabId {
+function normalizeTab(value: string | null, admin: boolean, showLicenses: boolean): TabId {
   if (admin && (value === 'invites' || value === 'usage')) return value
+  if (admin && showLicenses && value === 'licenses') return value
   return value === 'ai' || value === 'providers' ? value : 'account'
 }
 
@@ -33,8 +37,14 @@ export default function SettingsPage() {
   const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const admin = user?.isAdmin === true
-  const tabs = useMemo(() => admin ? [...BASE_TABS, ...ADMIN_TABS] : BASE_TABS, [admin])
-  const active = useMemo(() => normalizeTab(searchParams.get('tab'), admin), [searchParams, admin])
+  const { desktopMode, loading: serverLoading } = useServerInfo()
+  const showLicenses = !desktopMode && !serverLoading
+  const adminTabs = useMemo(
+    () => ADMIN_TABS.filter((tab) => tab.id !== 'licenses' || showLicenses),
+    [showLicenses],
+  )
+  const tabs = useMemo(() => admin ? [...BASE_TABS, ...adminTabs] : BASE_TABS, [admin, adminTabs])
+  const active = useMemo(() => normalizeTab(searchParams.get('tab'), admin, showLicenses), [searchParams, admin, showLicenses])
   const current = tabs.find(tab => tab.id === active) ?? tabs[0]
 
   function selectTab(tab: TabId) {
@@ -69,6 +79,7 @@ export default function SettingsPage() {
           {active === 'ai' ? <AiModelSettings onOpenProviders={() => selectTab('providers')} /> : null}
           {active === 'providers' ? <ProviderSettings /> : null}
           {active === 'invites' && admin ? <InviteCodesSettings /> : null}
+          {active === 'licenses' && admin && showLicenses ? <LicenseSettings /> : null}
           {active === 'usage' && admin ? <AiUsageSettings /> : null}
         </main>
       </div>

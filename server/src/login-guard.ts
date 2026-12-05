@@ -99,3 +99,10 @@ export function accountKey(account: string): string {
 export function ipKey(ip: string | undefined): string {
   return `ip:${ip || 'unknown'}`
 }
+
+/** Licence activation is public, so throttle failed key guesses per IP. */
+export const LICENSE_LIMITER = new LoginRateLimiter({
+  maxFailures: envInt('LICENSE_MAX_FAILURES', 10),
+  windowMs: 10 * MINUTE,
+  blockMs: 10 * MINUTE,
+})

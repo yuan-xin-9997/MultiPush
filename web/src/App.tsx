@@ -14,6 +14,7 @@ import RenderPage from '@/features/render/RenderPage'
 import PublishPage from '@/features/publish/PublishPage'
 import AiPage from '@/features/ai/AiPage'
 import SettingsPage from '@/features/settings/SettingsPage'
+import LicenseGate from '@/features/license/LicenseGate'
 import { Loader2 } from 'lucide-react'
 
 const VideoStudioPage = lazy(() => import('@/features/video/VideoStudioPage'))
@@ -38,6 +39,7 @@ function Protected({ children }: { children: ReactNode }) {
 
 export default function App() {
   return (
+    <LicenseGate>
     <Routes>
       <Route path="/forgot-password" element={<EmailAccountPage mode="reset" />} />
       <Route path="/bind-email" element={<Protected><EmailAccountPage mode="bind" /></Protected>} />
@@ -97,5 +99,6 @@ export default function App() {
         <Route path="*" element={<Navigate to="/library" replace />} />
       </Route>
     </Routes>
+    </LicenseGate>
   )
 }

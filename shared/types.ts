@@ -1788,3 +1788,56 @@ export interface ApiErrorBody {
 }
 
 export const PLATFORM_ORDER: PlatformId[] = ['wechat', 'wechatpic', 'xiaohongshu', 'zhihu', 'weibo', 'toutiao', 'baijiahao', 'douban', 'juejin', 'csdn', 'jianshu', 'v2ex', 'bilibili', 'douyin', 'sspai', 'blog']
+
+// ------------------------------------------------------------------ licensing
+
+export type LicenseKind = 'standard' | 'legacy' | 'trial'
+
+/** One machine bound to a license. */
+export interface LicenseActivationSummary {
+  id: string
+  machineCode: string
+  appVersion: string
+  platform: string
+  activatedAt: string
+  lastSeenAt: string | null
+}
+
+/** Admin-facing license row. The plaintext key is only returned once, on creation. */
+export interface LicenseSummary {
+  id: string
+  keyHint: string
+  note: string
+  edition: string
+  kind: LicenseKind
+  maxActivations: number
+  usedActivations: number
+  expiresAt: string | null
+  revokedAt: string | null
+  createdAt: string
+  lastUsedAt: string | null
+  activations: LicenseActivationSummary[]
+}
+
+/** Local (desktop) licensing state exposed to the activation screen. */
+export interface LicenseStatus {
+  required: boolean
+  licensed: boolean
+  machineCode: string
+  licenseId?: string
+  edition?: string
+  kind?: LicenseKind
+  expiresAt?: string | null
+  serverUrl?: string
+  message?: string
+}
+
+export interface LicenseActivationResponse {
+  token: string
+  license: {
+    id: string
+    edition: string
+    kind: LicenseKind
+    expiresAt: string | null
+  }
+}

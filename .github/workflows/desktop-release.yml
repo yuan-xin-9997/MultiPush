@@ -37,8 +37,19 @@ jobs:
             package: npm --prefix desktop run dist:mac
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # Ed25519 public key inlined into the client; set the repository variable
+      # `MULTIPUSH_LICENSE_PUBLIC_KEY` (contents of .license-keys/public-key.b64).
+      MULTIPUSH_LICENSE_PUBLIC_KEY: ${{ vars.MULTIPUSH_LICENSE_PUBLIC_KEY }}
+      MULTIPUSH_LICENSE_REQUIRE_KEY: "1"
     steps:
       - uses: actions/checkout@v4
+      - name: Check licence public key
+        run: |
+          set -eu
+          if [ -z "${MULTIPUSH_LICENSE_PUBLIC_KEY:-}" ]; then
+            echo "缺少仓库变量 MULTIPUSH_LICENSE_PUBLIC_KEY，无法构建可激活的安装包" >&2
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -113,7 +124,7 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           ## MultiPush 桌面客户端 ${TAG}
 
-          Windows 与 macOS **完全本地版**。安装后无需连接任何服务器：后端、前端、SQLite 数据库和上传文件都在本机运行和保存。
+          Windows 与 macOS **本地版**。首次启动需要联网一次完成许可证激活，之后无需连接任何服务器：后端、前端、SQLite 数据库和上传文件都在本机运行和保存。
 
           ### 下载
 
@@ -132,7 +143,8 @@ jobs:
           - Windows 安装包暂未使用商业代码签名证书。SmartScreen 提示时选择「更多信息」→「仍要运行」。
           - macOS 安装包未签名、未公证。打开 DMG 后将 MultiPush 拖入「应用程序」，首次启动请右键点击图标选择「打开」；也可执行：
             \`xattr -dr com.apple.quarantine /Applications/MultiPush.app\`
-          - 首次启动直接注册本地账号，不需要邮箱验证码，也不需要配置 SMTP。
+          - 首次启动先在激活页输入许可证（需联网一次），激活后注册本地账号；不需要邮箱验证码，也不需要配置 SMTP。
+- 一个许可证绑定一台电脑；换电脑请联系作者重置绑定。老用户可免费补发永久许可证。
           - 自动发布功能需要本机安装 Chrome 或 Edge；不安装仍可编辑、渲染和导出。
 
           ### 从在线版迁移

@@ -218,3 +218,63 @@
   .invite-row { align-items: flex-start; }
   .invite-row > .btn { margin-left: auto; }
 }
+
+/* ------------------------------------------------------------- licences */
+
+.license-key-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid #bfe3cf;
+  border-radius: 10px;
+  background: var(--brand-soft, #f0faf4);
+}
+
+.license-key-banner strong {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 11px;
+  color: var(--brand-dark);
+}
+
+.license-key-banner code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  word-break: break-all;
+}
+
+.license-machines {
+  flex: 1 1 100%;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.license-machines summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.license-machine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 8px;
+}
+
+.license-machine code {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}

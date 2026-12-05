@@ -4,6 +4,17 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const licensePublicKey = (process.env.MULTIPUSH_LICENSE_PUBLIC_KEY ?? '').trim()
+const licenseKeyRequired = process.env.MULTIPUSH_LICENSE_REQUIRE_KEY === '1'
+if (licenseKeyRequired && !licensePublicKey) {
+  throw new Error(
+    '缺少 MULTIPUSH_LICENSE_PUBLIC_KEY：打包版必须内嵌许可证公钥。' +
+      '请先运行 npm run license:keygen，并把公钥配置为构建环境变量 / GitHub Actions 仓库变量。',
+  )
+}
+if (!licensePublicKey) {
+  console.warn('[multipush] 警告：未设置 MULTIPUSH_LICENSE_PUBLIC_KEY，本次构建的安装包无法完成许可证激活。')
+}
 const desktop = path.join(root, 'desktop')
 const serverOut = path.join(desktop, 'server')
 const webOut = path.join(desktop, 'web-dist')
@@ -22,6 +33,11 @@ await build({
   external: ['playwright-core'],
   sourcemap: false,
   legalComments: 'none',
+  // Inline the Ed25519 public key so the packaged app can verify offline
+  // licence tokens. Only the public half ever enters the repository/build.
+  define: {
+    'process.env.MULTIPUSH_LICENSE_PUBLIC_KEY': JSON.stringify(licensePublicKey),
+  },
   logLevel: 'info',
 })
 

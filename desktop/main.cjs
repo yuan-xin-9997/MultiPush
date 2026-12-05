@@ -331,6 +331,9 @@ async function startLocalService() {
           dataDir: dataDirectory(),
           webDist,
           desktopMode: true,
+          // Packaged installs require a licence; unpackaged dev/CI runs (and
+          // smoke tests) skip the gate unless explicitly forced.
+          licenseRequired: app.isPackaged || process.env.MULTIPUSH_LICENSE_ENFORCE === '1',
         })
         break
       } catch (error) {

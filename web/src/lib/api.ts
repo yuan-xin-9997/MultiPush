@@ -29,6 +29,9 @@ import type {
   RegistrationConfig,
   InviteCode,
   InviteCodeInput,
+  LicenseStatus,
+  LicenseSummary,
+  LicenseKind,
   RenderListItem,
   RenderRecord,
   RenderRequest,
@@ -248,6 +251,12 @@ function uploadWithProgress<T>(
 export const api = {
   health: () => request<ApiHealth>('/api/health'),
 
+  license: {
+    status: () => request<LicenseStatus>('/api/license/status'),
+    activate: (key: string) =>
+      request<LicenseStatus>('/api/license/activate', { method: 'POST', body: JSON.stringify({ key }) }),
+  },
+
   auth: {
     sendEmailCode: (email: string, purpose: 'register' | 'bind' | 'reset') =>
       request<{ ok: true }>('/api/auth/email-code', { method: 'POST', body: JSON.stringify({ email, purpose }) }),
@@ -296,6 +305,23 @@ export const api = {
         request<{ invite: InviteCode }>(`/api/admin/invite-codes/${encodeURIComponent(id)}`, {
           method: 'PATCH',
           body: JSON.stringify({ active }),
+        }),
+    },
+    licenses: {
+      list: () => request<{ licenses: LicenseSummary[] }>('/api/admin/licenses'),
+      create: (input: { note?: string; kind?: LicenseKind; maxActivations?: number; expiresAt?: string | null }) =>
+        request<{ license: LicenseSummary; key: string }>('/api/admin/licenses', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        }),
+      revoke: (id: string, revoked: boolean) =>
+        request<{ license: LicenseSummary }>(`/api/admin/licenses/${encodeURIComponent(id)}/revoke`, {
+          method: 'POST',
+          body: JSON.stringify({ revoked }),
+        }),
+      reset: (id: string) =>
+        request<{ ok: true; removed: number }>(`/api/admin/licenses/${encodeURIComponent(id)}/reset`, {
+          method: 'POST',
         }),
     },
   },
