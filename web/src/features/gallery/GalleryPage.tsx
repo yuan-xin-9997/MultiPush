@@ -21,12 +21,13 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
+import JSZip from 'jszip'
 import { toast } from 'sonner'
 import { getPlatformInfo, type ContentDetail, type ContentInput, type ContentStatus, type MediaAsset, type PlatformId, type RichTextJson } from '@shared/types'
 import { api, absoluteUrl } from '@/lib/api'
 import { getErrorMessage } from '@/lib/errors'
 import { exportContentFile, type ExportFormat } from '@/lib/content-io'
-import { cn, escapeHtml, formatBytes } from '@/lib/utils'
+import { cn, downloadBlob, escapeHtml, formatBytes, safeFilename } from '@/lib/utils'
 import { imageSizeFromHeaders } from './image-meta'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import PlatformGlyph from '@/components/PlatformGlyph'
@@ -259,6 +260,20 @@ function imageAlt(image: GalleryImage, index: number): string {
   return image.caption.trim() || image.alt.trim() || `图文图片 ${index + 1}`
 }
 
+function imageExtension(type: string, src: string): string {
+  const byType: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'image/avif': 'avif',
+  }
+  const normalized = type.split(';')[0].trim().toLowerCase()
+  if (byType[normalized]) return byType[normalized]
+  const match = src.match(/\.([a-zA-Z0-9]{2,5})(?:[?#]|$)/)
+  return match?.[1]?.toLowerCase() ?? 'jpg'
+}
+
 export default function GalleryPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
@@ -283,6 +298,7 @@ export default function GalleryPage() {
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
   const [uploading, setUploading] = useState<{ name: string; percent: number } | null>(null)
+  const [downloadingImages, setDownloadingImages] = useState(false)
   const [assetPickerOpen, setAssetPickerOpen] = useState(false)
   const [uploadTotal, setUploadTotal] = useState(0)
   const [dragActive, setDragActive] = useState(false)
@@ -490,6 +506,41 @@ export default function GalleryPage() {
   }, [dirty])
 
   // --------------------------------------------------------------- images
+
+  async function downloadImage(image: GalleryImage, index: number) {
+    try {
+      const response = await fetch(absoluteUrl(image.src))
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const blob = await response.blob()
+      const base = safeFilename(title || '图文')
+      downloadBlob(`${base}-${String(index + 1).padStart(2, '0')}.${imageExtension(blob.type, image.src)}`, blob)
+    } catch (error) {
+      toast.error(getErrorMessage(error, `第 ${index + 1} 张图片下载失败`))
+    }
+  }
+
+  async function downloadAllImages() {
+    if (downloadingImages || images.length === 0) return
+    setDownloadingImages(true)
+    try {
+      const base = safeFilename(title || '图文')
+      const zip = new JSZip()
+      for (let index = 0; index < images.length; index += 1) {
+        const image = images[index]
+        const response = await fetch(absoluteUrl(image.src))
+        if (!response.ok) throw new Error(`第 ${index + 1} 张图片下载失败（HTTP ${response.status}）`)
+        const blob = await response.blob()
+        zip.file(`${base}-${String(index + 1).padStart(2, '0')}.${imageExtension(blob.type, image.src)}`, blob)
+      }
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' })
+      downloadBlob(`${base}-图片-${images.length}张.zip`, blob)
+      toast.success(`已下载 ${images.length} 张图片`)
+    } catch (error) {
+      toast.error(getErrorMessage(error, '下载图片失败，请稍后重试'))
+    } finally {
+      setDownloadingImages(false)
+    }
+  }
 
   const registerImageMeta = useCallback((image: GalleryImage, element: HTMLImageElement) => {
     const width = element.naturalWidth || undefined
@@ -964,6 +1015,16 @@ export default function GalleryPage() {
                 <button
                   type="button"
                   className="btn btn-sm"
+                  onClick={() => void downloadAllImages()}
+                  disabled={images.length === 0 || downloadingImages}
+                  title="把所有图片打包成 ZIP 下载"
+                >
+                  {downloadingImages ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />}
+                  下载全部
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
                   onClick={() => setAssetPickerOpen(true)}
                   disabled={Boolean(uploading) || images.length >= MAX_IMAGES}
                 >
@@ -1105,6 +1166,15 @@ export default function GalleryPage() {
                             title={selectedCover === image.src ? '当前封面' : '设为封面'}
                           >
                             <Star size={14} fill={selectedCover === image.src ? 'currentColor' : 'none'} />
+                          </button>
+                          <button
+                            type="button"
+                            className="gallery-image-tool"
+                            onClick={() => void downloadImage(image, index)}
+                            aria-label="下载原图"
+                            title="下载原图"
+                          >
+                            <Download size={14} />
                           </button>
                           <button
                             type="button"

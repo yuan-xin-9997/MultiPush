@@ -513,6 +513,11 @@
   align-self: center;
 }
 
+.video-material-actions {
+  flex-direction: row;
+  align-items: center;
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;

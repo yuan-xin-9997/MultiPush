@@ -7,6 +7,7 @@ import {
   Clapperboard,
   Download,
   FilePlus2,
+  Filter,
   FolderInput,
   Grid2X2,
   Images,
@@ -101,6 +102,7 @@ export default function LibraryPage() {
   const [reloadKey, setReloadKey] = useState(0)
   const [page, setPage] = useState(1)
   const [sort, setSort] = useState<LibrarySort>('updated_desc')
+  const [kindFilter, setKindFilter] = useState<ContentKind | 'all'>('all')
   const [searchInput, setSearchInput] = useState('')
   const [query, setQuery] = useState('')
   const [view, setView] = useState<LibraryView>(readStoredView)
@@ -182,6 +184,7 @@ export default function LibraryPage() {
         pageSize: LIBRARY_PAGE_SIZE,
         sort,
         q: query || undefined,
+        kind: kindFilter === 'all' ? undefined : kindFilter,
         bookId: queryBookId,
         favorite: mode === 'favorites' ? true : undefined,
         trash: isTrash,
@@ -207,7 +210,7 @@ export default function LibraryPage() {
     return () => {
       cancelled = true
     }
-  }, [mode, activeBookId, page, sort, query, isTrash, reloadKey])
+  }, [mode, activeBookId, page, sort, query, kindFilter, isTrash, reloadKey])
 
   const reload = useCallback(() => setReloadKey((value) => value + 1), [])
 
@@ -503,7 +506,7 @@ export default function LibraryPage() {
                   <Clapperboard size={16} />
                   新建视频
                 </button>
-                <button type="button" className="btn btn-primary" onClick={() => void createDocument('article')}>
+                <button type="button" className="btn" onClick={() => void createDocument('article')}>
                   <FilePlus2 size={16} />
                   新建文章
                 </button>
@@ -558,6 +561,25 @@ export default function LibraryPage() {
               <span className={cn('library-checkbox', allSelected && 'is-checked')} aria-hidden="true" />
               {allSelected ? '取消全选' : '全选本页'}
             </button>
+
+            <label className="library-sort">
+              <Filter size={15} />
+              <select
+                className="select"
+                value={kindFilter}
+                onChange={(event) => {
+                  setKindFilter(event.target.value as ContentKind | 'all')
+                  setPage(1)
+                  setSelected(new Set())
+                }}
+                aria-label="按内容类型筛选"
+              >
+                <option value="all">全部类型</option>
+                <option value="article">文章</option>
+                <option value="gallery">图文</option>
+                <option value="video">视频</option>
+              </select>
+            </label>
 
             <label className="library-sort">
               <ArrowDownWideNarrow size={15} />

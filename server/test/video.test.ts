@@ -355,6 +355,42 @@ describe('ffprobe output parsing', () => {
   })
 })
 
+describeFfmpeg('video clip download', () => {
+  it('renders one trimmed clip as a standalone mp4', async () => {
+    const context = setup()
+    const { user, content } = createVideoUser(context, 'clip_download_user')
+    const video = new VideoService(context.database, context.config)
+    const capability = await video.capability()
+    if (!capability.ffmpeg || !capability.ffprobe) return
+
+    const media = importFixture(context, user.id, 'clip_a.mp4', 'download')
+    context.database.updateMediaMeta(user.id, media.id, { duration: 2, width: 320, height: 240 })
+    const project = await video.saveTimeline(user.id, content.id, [
+      { mediaId: media.id, trimStart: 0.5, trimEnd: 1.5 },
+    ])
+    const clip = project.clips[0]
+
+    const file = await video.renderClip(user.id, content.id, clip.id)
+    expect(file.filename).toContain('片段1')
+    expect(existsSync(file.path)).toBe(true)
+    expect(statSync(file.path).size).toBeGreaterThan(5_000)
+    const probed = await video.probeFile(file.path)
+    expect(probed?.duration).toBeGreaterThan(0.8)
+    expect(probed?.duration).toBeLessThan(1.6)
+    rmSync(file.path, { force: true })
+  })
+
+  it('refuses clips that belong to another user', async () => {
+    const context = setup()
+    const owner = createVideoUser(context, 'clip_owner')
+    const other = createVideoUser(context, 'clip_other')
+    const video = new VideoService(context.database, context.config)
+    const media = importFixture(context, owner.user.id, 'clip_a.mp4', 'owner')
+    const project = await video.saveTimeline(owner.user.id, owner.content.id, [{ mediaId: media.id }])
+    await expect(video.renderClip(other.user.id, owner.content.id, project.clips[0].id)).rejects.toMatchObject({ status: 404 })
+  })
+})
+
 describeFfmpeg('video export pipeline', () => {
   it('trims and merges two mixed segments into one mp4 media asset', async () => {
     const context = setup()
