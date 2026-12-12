@@ -403,25 +403,22 @@ export class PlaywrightWechatDriver implements WechatBrowserDriver {
         if (scanned && !scannedAt) scannedAt = Date.now()
         // Some WeChat login flows set the session cookies after the phone
         // confirmation but leave the QR page on "choose an account" forever.
-        // Probe a fresh request in the same context; if it is already logged
-        // in, complete the UI without waiting for the page to redirect.
+        // Probe with a plain HTTP request only: loading a second login page in
+        // this context overwrites the shared `uuid` cookie, which invalidates the
+        // QR the administrator is confirming on the phone (the page then never
+        // receives the approval, even though the phone reports success).
         if (scanned && scannedAt && Date.now() - scannedAt > 8_000 && Date.now() - lastSessionProbe > 8_000) {
           lastSessionProbe = Date.now()
-          let info = null as ReturnType<typeof parseWechatPage>
           try {
             const probe = await context.request.get(HOME, { timeout: 15_000 })
-            info = parseWechatPage(await probe.text(), probe.url())
-          } catch { /* Fall through to a real page probe. */ }
-          if (!info) {
-            const probePage = await context.newPage()
-            try { info = await sessionInfo(probePage) } catch { /* still waiting for account selection */ }
-            finally { await probePage.close().catch(() => {}) }
-          }
-          if (info) {
-            lastStatus = 'connected'
-            console.log(`[wechat] login connected after post-scan probe name=${info.name}`)
-            return { status: 'connected', qrCode: null, message: '微信公众号已登录', state: await context.storageState(), name: info.name }
-          }
+            const html = await probe.text()
+            const info = /scanloginqrcode|js_login_qrcode/i.test(html) ? null : parseWechatPage(html, probe.url())
+            if (info) {
+              lastStatus = 'connected'
+              console.log(`[wechat] login connected after post-scan probe name=${info.name}`)
+              return { status: 'connected', qrCode: null, message: '微信公众号已登录', state: await context.storageState(), name: info.name }
+            }
+          } catch { /* still waiting for the account selection */ }
         }
         // Post-scan states: the panel distinguishes "confirm on the phone"
         // from "choose an account" from "no account bound to this WeChat".

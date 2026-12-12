@@ -188,3 +188,123 @@ describe('WeChat browser draft deletion', () => {
     } finally { await driver.close() }
   })
 })
+
+describe('WeChat QR login polling', () => {
+  it('never opens a second login page, which would overwrite the uuid the phone is confirming', async () => {
+    const bodyText = '扫码成功 请在微信中选择账号登录 重新扫码'
+    const loginHtml = '<html><body><img class="js_login_qrcode" src="/cgi-bin/scanloginqrcode?action=getqrcode&random=1"></body></html>'
+    const locator = (selector: string) => {
+      const base = selector === 'body'
+        ? { innerText: async () => bodyText }
+        : {
+            waitFor: async () => {},
+            count: async () => 1,
+            evaluate: async () => true,
+            screenshot: async () => Buffer.from('qr-png'),
+            getAttribute: async () => '/cgi-bin/scanloginqrcode?action=getqrcode&random=1',
+          }
+      return Object.assign(base, { first: () => base })
+    }
+    const page = {
+      goto: vi.fn(async () => null),
+      waitForFunction: vi.fn(async () => null),
+      isClosed: () => false,
+      content: async () => `<html><body>${bodyText}</body></html>`,
+      url: () => 'https://mp.weixin.qq.com/',
+      locator,
+      bringToFront: vi.fn(async () => {}),
+    }
+    const context = {
+      newPage: vi.fn(async () => page),
+      setDefaultTimeout: vi.fn(),
+      storageState: async () => deleteSession,
+      close: vi.fn(async () => {}),
+      request: { get: vi.fn(async () => ({ text: async () => loginHtml, url: () => 'https://mp.weixin.qq.com/' })) },
+    }
+    vi.stubEnv('WECHAT_BROWSER_PATH', process.execPath)
+    vi.spyOn(chromium, 'launch').mockResolvedValue({ newContext: async () => context, on: vi.fn(), close: async () => {} } as unknown as Browser)
+    let clock = 1_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const driver = new PlaywrightWechatDriver()
+    try {
+      const attempt = await driver.beginLogin()
+      expect((await attempt.poll()).status).toBe('scanned')
+      // Eight seconds after the scan the driver probes the session over plain HTTP…
+      clock += 9_000
+      expect((await attempt.poll()).status).toBe('scanned')
+      expect(context.request.get).toHaveBeenCalledTimes(1)
+      // …and never by loading another login page in the same context.
+      expect(context.newPage).toHaveBeenCalledTimes(1)
+      await attempt.close()
+    } finally { await driver.close() }
+  })
+
+  it('treats a logged-in probe response as connected even when the QR page never redirects', async () => {
+    const bodyText = '扫码成功 请在微信中选择账号登录'
+    const locator = (selector: string) => {
+      const base = selector === 'body'
+        ? { innerText: async () => bodyText }
+        : { waitFor: async () => {}, count: async () => 1, evaluate: async () => true, screenshot: async () => Buffer.from('qr-png'), getAttribute: async () => '/cgi-bin/scanloginqrcode?action=getqrcode' }
+      return Object.assign(base, { first: () => base })
+    }
+    const page = {
+      goto: vi.fn(async () => null), waitForFunction: vi.fn(async () => null), isClosed: () => false,
+      content: async () => `<html><body>${bodyText}</body></html>`, url: () => 'https://mp.weixin.qq.com/',
+      locator, bringToFront: vi.fn(async () => {}),
+    }
+    const context = {
+      newPage: vi.fn(async () => page),
+      setDefaultTimeout: vi.fn(),
+      storageState: async () => deleteSession,
+      close: vi.fn(async () => {}),
+      request: { get: vi.fn(async () => ({ text: async () => '<script>var data={t:"456",user_name:"gh_probe",nick_name:"探针公众号"};</script>', url: () => 'https://mp.weixin.qq.com/' })) },
+    }
+    vi.stubEnv('WECHAT_BROWSER_PATH', process.execPath)
+    vi.spyOn(chromium, 'launch').mockResolvedValue({ newContext: async () => context, on: vi.fn(), close: async () => {} } as unknown as Browser)
+    let clock = 2_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const driver = new PlaywrightWechatDriver()
+    try {
+      const attempt = await driver.beginLogin()
+      expect((await attempt.poll()).status).toBe('scanned')
+      clock += 9_000
+      const connected = await attempt.poll()
+      expect(connected).toMatchObject({ status: 'connected', name: '探针公众号' })
+      expect(connected.state).toEqual(deleteSession)
+      expect(context.newPage).toHaveBeenCalledTimes(1)
+      await attempt.close()
+    } finally { await driver.close() }
+  })
+
+  it('keeps polling when the probe returns the login page', async () => {
+    const bodyText = '请使用微信扫码登录'
+    const locator = (selector: string) => {
+      const base = selector === 'body'
+        ? { innerText: async () => bodyText }
+        : { waitFor: async () => {}, count: async () => 1, evaluate: async () => true, screenshot: async () => Buffer.from('qr-png'), getAttribute: async () => '/cgi-bin/scanloginqrcode?action=getqrcode' }
+      return Object.assign(base, { first: () => base })
+    }
+    const page = {
+      goto: vi.fn(async () => null), waitForFunction: vi.fn(async () => null), isClosed: () => false,
+      content: async () => `<html><body>${bodyText}</body></html>`, url: () => 'https://mp.weixin.qq.com/',
+      locator, bringToFront: vi.fn(async () => {}),
+    }
+    const context = {
+      newPage: vi.fn(async () => page), setDefaultTimeout: vi.fn(), storageState: async () => deleteSession,
+      close: vi.fn(async () => {}),
+      request: { get: vi.fn(async () => ({ text: async () => '<img class="js_login_qrcode" src="/cgi-bin/scanloginqrcode">', url: () => 'https://mp.weixin.qq.com/' })) },
+    }
+    vi.stubEnv('WECHAT_BROWSER_PATH', process.execPath)
+    vi.spyOn(chromium, 'launch').mockResolvedValue({ newContext: async () => context, on: vi.fn(), close: async () => {} } as unknown as Browser)
+    let clock = 3_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const driver = new PlaywrightWechatDriver()
+    try {
+      const attempt = await driver.beginLogin()
+      expect((await attempt.poll()).status).toBe('waiting')
+      clock += 9_000
+      expect((await attempt.poll()).status).toBe('waiting')
+      await attempt.close()
+    } finally { await driver.close() }
+  })
+})
