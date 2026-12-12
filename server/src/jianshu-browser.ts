@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { chromium, type Browser, type BrowserContext } from 'playwright-core'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core'
 import { load } from 'cheerio'
 import type { JianshuPublication } from '../../shared/types'
 import type { PublisherStorageState } from './publisher-session'
 import type { PublisherImage } from './publisher-image'
 import { publisherExecutablePath } from './wechat-browser'
 import { PublisherContextCache } from './publisher-context-cache'
+import { qrReady } from './qr-capture'
 import { ApiError } from './errors'
 
 export interface JianshuIdentity { accountId: string; name: string }
@@ -19,7 +20,14 @@ export interface JianshuArticle {
   mode: 'draft' | 'publish'
   notebookId?: string
 }
+export interface JianshuLoginAttempt {
+  poll(): Promise<{ status: 'waiting' | 'scanned' | 'connected' | 'expired' | 'failed'; qrCode: string | null; message: string; state?: PublisherStorageState; identity?: JianshuIdentity }>
+  close(): Promise<void>
+}
+
 export interface JianshuDriver {
+  /** Official 微信登录 QR flow; JianShu has no SMS login, so this is the password-free path. */
+  beginLogin(): Promise<JianshuLoginAttempt>
   connect(cookie: string): Promise<{ state: PublisherStorageState; identity: JianshuIdentity }>
   checkSession(state: PublisherStorageState): Promise<{ state: PublisherStorageState; identity: JianshuIdentity }>
   checkPublication(state: PublisherStorageState, remoteId: string, title: string, slug?: string | null): Promise<{ state: PublisherStorageState; status: 'published' | 'missing' | 'unknown'; url: string | null; message: string }>
@@ -29,6 +37,7 @@ export interface JianshuDriver {
 }
 
 const HOME = 'https://www.jianshu.com/'
+const SIGN_IN = 'https://www.jianshu.com/sign_in'
 const WRITER = 'https://www.jianshu.com/writer'
 const NOTEBOOKS = 'https://www.jianshu.com/author/notebooks'
 const NOTES = 'https://www.jianshu.com/author/notes'
@@ -174,6 +183,82 @@ export class PlaywrightJianshuDriver implements JianshuDriver {
       const identity = await this.profile(context, cookie)
       return { state: await context.storageState(), identity }
     } finally { await this.releaseContext(context) }
+  }
+
+  private async cookieHeader(context: BrowserContext): Promise<string> {
+    const cookies = await context.cookies().catch(() => [])
+    return cookies.filter(cookie => /(^|\.)jianshu\.com$/i.test(cookie.domain)).map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+  }
+
+  /** The 微信登录 link opens open.weixin.qq.com in a popup; its QR is a plain `<img>`. */
+  private async readLoginQr(popup: Page, context: BrowserContext): Promise<string | null> {
+    if (popup.isClosed()) return null
+    const qr = popup.locator('img.qrcode, img.js_qrcode_img').first()
+    if (!await qr.isVisible().catch(() => false)) return null
+    const src = await qr.getAttribute('src').catch(() => null)
+    if (src) {
+      try {
+        const response = await context.request.get(new URL(src, popup.url()).href, { timeout: 15_000 })
+        const type = response.headers()['content-type'] || 'image/png'
+        if (response.ok() && type.startsWith('image/')) return `data:${type.split(';')[0]};base64,${(await response.body()).toString('base64')}`
+      } catch { /* fall back to an element screenshot */ }
+    }
+    try {
+      await qrReady(qr)
+      return `data:image/png;base64,${(await qr.screenshot({ type: 'png', timeout: 5_000 })).toString('base64')}`
+    } catch { return null }
+  }
+
+  async beginLogin(): Promise<JianshuLoginAttempt> {
+    const context = await this.context(), page = await context.newPage()
+    let closed = false, popup: Page | null = null, qrCode: string | null = null
+    const deadline = Date.now() + 5 * 60_000
+    const close = async () => { if (!closed) { closed = true; await this.releaseContext(context) } }
+    try {
+      const popupPromise = context.waitForEvent('page', { timeout: 20_000 })
+      const response = await page.goto(SIGN_IN, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      if (response?.status() === 403) throw new ApiError(409, 'jianshu_security_check', '简书登录页要求安全验证，请稍后重试或改用 Cookie 连接')
+      const link = page.locator('a#weixin, a[href="/users/auth/wechat"]').first()
+      if (!await link.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false)) {
+        throw new ApiError(502, 'jianshu_login_unavailable', '简书登录页没有找到微信登录入口，页面可能已改版；请改用 Cookie 连接')
+      }
+      await link.click({ timeout: 15_000 })
+      popup = await popupPromise.catch(() => null)
+      if (!popup) throw new ApiError(502, 'jianshu_login_unavailable', '简书微信登录窗口没有打开，请稍后重试或改用 Cookie 连接')
+      await popup.waitForLoadState('domcontentloaded').catch(() => {})
+      for (let attempt = 0; attempt < 12 && !qrCode; attempt += 1) {
+        qrCode = await this.readLoginQr(popup, context)
+        if (!qrCode) await popup.waitForTimeout(800).catch(() => {})
+      }
+      if (!qrCode) throw new ApiError(502, 'jianshu_login_unavailable', '简书微信登录页没有返回二维码，请稍后重试或改用 Cookie 连接')
+      log('login QR ready')
+    } catch (error) {
+      await close()
+      if (error instanceof ApiError) throw error
+      throw new ApiError(502, 'jianshu_login_unavailable', '无法打开简书微信登录页，请检查服务器网络后重试')
+    }
+    return {
+      close,
+      poll: async () => {
+        if (closed || Date.now() > deadline) return { status: 'expired', qrCode: null, message: '简书登录二维码已过期，请重新获取' }
+        const cookies = await context.cookies('https://www.jianshu.com').catch(() => [])
+        if (cookies.some(cookie => cookie.name === 'remember_user_token' && cookie.value)) {
+          const ready = await this.notebooks(context).then(() => true).catch(() => false)
+          if (ready) {
+            const identity = await this.profile(context, await this.cookieHeader(context))
+            log('login completed', identity.accountId)
+            return { status: 'connected', qrCode: null, message: '简书已登录，登录状态已保存', state: await context.storageState(), identity }
+          }
+        }
+        const text = popup && !popup.isClosed() ? await popup.locator('body').innerText().catch(() => '') : ''
+        if (/绑定手机号|绑定手机|请先绑定/.test(text)) return { status: 'failed', qrCode: null, message: '该微信账号首次登录简书需要绑定手机号，请先到简书网页完成绑定，再用 Cookie 连接' }
+        if (/二维码已失效|二维码已过期|二维码失效/.test(text)) return { status: 'expired', qrCode: null, message: '简书登录二维码已失效，请重新获取' }
+        if (/扫描成功|扫码成功|已扫描|请在手机|请确认登录|正在登录/.test(text)) return { status: 'scanned', qrCode, message: '已扫描，请在微信中确认登录简书' }
+        const next = popup ? await this.readLoginQr(popup, context).catch(() => null) : null
+        if (next) qrCode = next
+        return { status: 'waiting', qrCode, message: '请使用微信扫描二维码登录简书' }
+      },
+    }
   }
 
   async checkSession(state: PublisherStorageState) {

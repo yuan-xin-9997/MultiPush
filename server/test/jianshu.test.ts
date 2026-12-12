@@ -8,7 +8,7 @@ import { ApiError } from '../src/errors'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey } from '../src/publisher-session'
 import { renderPlatforms } from '../src/renderers'
 import { JianshuService } from '../src/jianshu'
-import { jianshuImageUrl, parseJianshuCookies, parseJianshuCsrf, parseJianshuNote, parseJianshuNotebooks, replaceJianshuImages, type JianshuDriver } from '../src/jianshu-browser'
+import { jianshuImageUrl, parseJianshuCookies, parseJianshuCsrf, parseJianshuNote, parseJianshuNotebooks, replaceJianshuImages, type JianshuDriver, type JianshuLoginAttempt } from '../src/jianshu-browser'
 import type { ContentDetail } from '../../shared/types'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -22,7 +22,12 @@ function setup() {
   let database: Database = openDatabase(path.join(directory, 'test.sqlite'))
   const alice = database.createUser({ username: 'alice', email: 'a@example.com', displayName: 'Alice', passwordHash: 'hash' })
   const bob = database.createUser({ username: 'bob', email: 'b@example.com', displayName: 'Bob', passwordHash: 'hash' })
+  const attempt = {
+    poll: vi.fn<JianshuLoginAttempt['poll']>().mockResolvedValue({ status: 'waiting' as const, qrCode: 'data:image/png;base64,qr', message: '请使用微信扫描二维码登录简书' }),
+    close: vi.fn(async () => {}),
+  }
   const driver = {
+    beginLogin: vi.fn<JianshuDriver['beginLogin']>().mockResolvedValue(attempt),
     connect: vi.fn<JianshuDriver['connect']>().mockResolvedValue({ state, identity }),
     checkSession: vi.fn<JianshuDriver['checkSession']>().mockResolvedValue({ state, identity }),
     checkPublication: vi.fn<JianshuDriver['checkPublication']>().mockResolvedValue({ state, status: 'published', url: `https://www.jianshu.com/p/${slug}`, message: '已发布' }),
@@ -40,7 +45,7 @@ function setup() {
     return database.createRender(alice.id, { contentId: content.id, contentTitle: content.title, platforms: ['jianshu'], options: {}, results: [result] })
   }
   cleanups.push(async () => { await service.close(); database.close(); rmSync(directory, { recursive: true, force: true }) })
-  return { directory, database, service, alice, bob, driver, article, key, restart: async () => { await service.close(); database.close(); database = openDatabase(path.join(directory, 'test.sqlite')); return database } }
+  return { directory, database, service, alice, bob, driver, attempt, article, key, restart: async () => { await service.close(); database.close(); database = openDatabase(path.join(directory, 'test.sqlite')); return database } }
 }
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 const finish = async (service: JianshuService, owner: string, id: string) => {
@@ -56,6 +61,32 @@ describe('Jianshu publishing', () => {
     expect(driver.connect).toHaveBeenCalledWith('remember_user_token=jianshu-session; _m7e_session_core=x')
     expect(decryptPublisherSession(database.getJianshuAccount(alice.id)!.encryptedSession, key, alice.id)).toEqual(state)
     expect(await service.account(bob.id)).toMatchObject({ status: 'disconnected' })
+  })
+
+  it('connects through the WeChat QR login and keeps the login bound to its owner', async () => {
+    const { alice, bob, service, driver, attempt } = setup()
+    const started = await service.startLogin(alice.id)
+    expect(started).toMatchObject({ status: 'waiting', qrCode: null })
+    expect(driver.beginLogin).toHaveBeenCalled()
+    await vi.waitFor(async () => { expect((await service.pollLogin(alice.id, started.id)).qrCode).toBe('data:image/png;base64,qr') })
+    await expect(service.pollLogin(bob.id, started.id)).rejects.toMatchObject({ status: 404 })
+    attempt.poll.mockResolvedValueOnce({ status: 'connected', qrCode: null, message: '简书已登录，登录状态已保存', state, identity })
+    await vi.waitFor(async () => { expect((await service.pollLogin(alice.id, started.id)).status).toBe('connected') })
+    expect(await service.account(alice.id)).toMatchObject({ status: 'connected', name: '简书作者' })
+    expect(await service.account(bob.id)).toMatchObject({ status: 'disconnected' })
+    await vi.waitFor(() => expect(attempt.close).toHaveBeenCalled())
+  })
+
+  it('surfaces QR login failures and cancels the attempt on disconnect', async () => {
+    const { alice, service, attempt } = setup()
+    attempt.poll.mockRejectedValueOnce(new ApiError(502, 'jianshu_login_unavailable', '简书微信登录页没有返回二维码'))
+    const started = await service.startLogin(alice.id)
+    await vi.waitFor(async () => { expect((await service.pollLogin(alice.id, started.id)).status).toBe('failed') })
+    expect(attempt.close).toHaveBeenCalled()
+    const again = await service.startLogin(alice.id)
+    await vi.waitFor(() => expect(attempt.poll).toHaveBeenCalledTimes(2))
+    await service.disconnect(alice.id)
+    await expect(service.pollLogin(alice.id, again.id)).rejects.toMatchObject({ status: 404 })
   })
 
   it('creates a draft and publishes it into the selected notebook', async () => {

@@ -1,15 +1,25 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { load } from 'cheerio'
-import type { JianshuAccount, JianshuConnectInput, JianshuPublication, JianshuPublishInput, JianshuResolveInput, PublicationDeletion } from '../../shared/types'
+import type { JianshuAccount, JianshuConnectInput, JianshuLogin, JianshuPublication, JianshuPublishInput, JianshuResolveInput, PublicationDeletion } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
 import { PlatformActionGuard } from './platform-actions'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, type PublisherStorageState } from './publisher-session'
 import { downloadPublisherImage } from './publisher-image'
-import type { JianshuArticle, JianshuDriver, JianshuIdentity } from './jianshu-browser'
+import type { JianshuArticle, JianshuDriver, JianshuIdentity, JianshuLoginAttempt } from './jianshu-browser'
 
 const now = () => new Date().toISOString()
+const LOGIN_TTL = 5 * 60_000
+
+interface LoginEntry {
+  userId: string
+  value: JianshuLogin
+  timer: ReturnType<typeof setTimeout>
+  attempt?: JianshuLoginAttempt
+  preparing?: Promise<void>
+  polling?: Promise<JianshuLogin>
+}
 
 function slugFromUrl(value: string | null): string | null {
   if (!value) return null
@@ -36,6 +46,7 @@ export class JianshuService {
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
   private readonly checks = new Map<string, Promise<JianshuAccount>>()
+  private readonly logins = new Map<string, LoginEntry>()
   private readonly actions: PlatformActionGuard
   private closed = false
 
@@ -100,10 +111,72 @@ export class JianshuService {
     } finally { this.active.delete(userId) }
   }
 
+  /** Start the official 微信登录 QR flow; the session is saved once WeChat confirms. */
+  async startLogin(userId: string): Promise<JianshuLogin> {
+    this.idle(userId)
+    const pending = [...this.logins.values()].find(entry => entry.userId === userId && entry.preparing && ['waiting', 'scanned'].includes(entry.value.status))
+    if (pending) return pending.value
+    this.actions.assertLogin(userId)
+    for (const [id, entry] of this.logins) {
+      if (entry.userId === userId) { clearTimeout(entry.timer); this.logins.delete(id); void entry.attempt?.close().catch(() => {}) }
+    }
+    if (this.logins.size >= 8) throw new ApiError(503, 'jianshu_busy', '当前简书登录请求较多，请稍后重试')
+    const id = randomUUID()
+    const value: JianshuLogin = { id, status: 'waiting', qrCode: null, message: '正在获取简书微信登录二维码，请稍候', expiresAt: new Date(Date.now() + LOGIN_TTL).toISOString() }
+    const timer = setTimeout(() => { this.logins.delete(id); void entry.attempt?.close().catch(() => {}) }, LOGIN_TTL)
+    timer.unref()
+    const entry: LoginEntry = { userId, value, timer }
+    this.logins.set(id, entry)
+    entry.preparing = (async () => {
+      try {
+        const attempt = await this.driver.beginLogin()
+        if (this.closed || this.logins.get(id) !== entry) { await attempt.close().catch(() => {}); return }
+        entry.attempt = attempt
+        await this.refreshLogin(userId, id, entry)
+      } catch (error) {
+        if (this.logins.get(id) === entry) entry.value = { ...entry.value, status: 'failed', qrCode: null, message: error instanceof ApiError ? error.message : '获取简书登录二维码失败，请重新连接' }
+      }
+    })().finally(() => { entry.preparing = undefined })
+    return value
+  }
+
+  async pollLogin(userId: string, id: string): Promise<JianshuLogin> {
+    const entry = this.logins.get(id)
+    if (!entry || entry.userId !== userId) throw notFound('简书登录请求不存在或已过期，请重新连接')
+    await this.refreshLogin(userId, id, entry)
+    return entry.value
+  }
+
+  private async refreshLogin(userId: string, id: string, entry: LoginEntry): Promise<JianshuLogin> {
+    if (this.closed || !entry.attempt || entry.polling || !['waiting', 'scanned'].includes(entry.value.status)) return entry.value
+    const attempt = entry.attempt
+    entry.polling = (async () => {
+      try {
+        const result = await attempt.poll()
+        if (this.logins.get(id) !== entry) throw notFound('简书登录已取消')
+        if (result.status === 'connected') {
+          if (!result.state || !result.identity) throw new ApiError(502, 'jianshu_login_failed', '简书没有返回有效登录会话，请重试')
+          this.save(userId, result.state, result.identity)
+        }
+        entry.value = { ...entry.value, status: result.status, qrCode: result.qrCode, message: result.message }
+      } catch (error) {
+        entry.value = { ...entry.value, status: 'failed', qrCode: null, message: error instanceof ApiError ? error.message : '读取简书登录状态失败，请重新连接' }
+      }
+      if (!['waiting', 'scanned'].includes(entry.value.status)) await attempt.close().catch(() => {})
+      return entry.value
+    })().finally(() => { entry.polling = undefined })
+    return entry.polling
+  }
+
   async disconnect(userId: string): Promise<void> {
     this.idle(userId)
     this.active.add(userId)
-    try { this.database.deleteJianshuAccount(userId) } finally { this.active.delete(userId) }
+    try {
+      for (const [id, entry] of this.logins) {
+        if (entry.userId === userId) { clearTimeout(entry.timer); this.logins.delete(id); void entry.attempt?.close().catch(() => {}) }
+      }
+      this.database.deleteJianshuAccount(userId)
+    } finally { this.active.delete(userId) }
   }
 
   private async article(userId: string, input: JianshuPublishInput): Promise<JianshuArticle> {
@@ -264,6 +337,11 @@ export class JianshuService {
 
   async close(): Promise<void> {
     this.closed = true
+    for (const [id, entry] of this.logins) {
+      clearTimeout(entry.timer)
+      this.logins.delete(id)
+      await entry.attempt?.close().catch(() => {})
+    }
     for (const check of this.checks.values()) await check.catch(() => {})
     await this.driver.close()
     await Promise.allSettled([...this.jobs.values(), ...this.checks.values()])

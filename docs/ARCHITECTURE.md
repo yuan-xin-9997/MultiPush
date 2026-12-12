@@ -21,7 +21,7 @@ Express (single Node process, 0.0.0.0:34080)
   ├─ routes/douban    豆瓣日记扫码登录、图片转存、发布与核实
   ├─ routes/juejin    掘金扫码登录、草稿/文章发布与核实
   ├─ routes/csdn      CSDN 扫码登录、Markdown 草稿/文章发布与核实
-  ├─ routes/jianshu   简书 Cookie 连接、草稿/文章发布与核实
+  ├─ routes/jianshu   简书微信扫码/Cookie 连接、草稿/文章发布与核实
   ├─ routes/v2ex      V2EX Cookie 连接、节点读取、主题发布与核实
   ├─ routes/bilibili  B站扫码登录、视频投稿、专栏/opus 图文发布与核实
   ├─ bilibili-api     B站封面上传、UPOS 分片上传、WBI 签名与 add/v3

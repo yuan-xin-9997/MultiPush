@@ -1097,6 +1097,15 @@ export interface JianshuConnectInput {
   cookie: string
 }
 
+/** WeChat QR login through JianShu's official 微信登录 entry (no password is stored). */
+export interface JianshuLogin {
+  id: string
+  status: 'waiting' | 'scanned' | 'connected' | 'expired' | 'failed'
+  qrCode: string | null
+  message: string
+  expiresAt: string
+}
+
 export interface JianshuPublishInput {
   renderId: string
   mode: 'draft' | 'publish'

@@ -76,7 +76,8 @@ try {
   await page.getByRole('heading', { name: '把内容发布到简书' }).waitFor()
   await page.getByRole('button', { name: '保存草稿' }).waitFor()
   await page.getByRole('button', { name: '直接发布' }).waitFor()
-  await page.getByRole('button', { name: '连接简书' }).waitFor()
+  await page.getByRole('button', { name: '扫码连接简书' }).waitFor()
+  await page.getByRole('button', { name: '手动粘贴 Cookie' }).waitFor()
   await page.screenshot({ path: path.join(output, 'jianshu-publish-page.png'), fullPage: true })
 
   await page.goto(`${base}/render?renderId=${encodeURIComponent(rendered.render.id)}`)
