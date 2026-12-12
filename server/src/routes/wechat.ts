@@ -20,6 +20,8 @@ export function createWechatRouter(service: WechatService): Router {
   router.get('/account', asyncHandler(async (req, res) => { res.json({ account: await service.account(currentUser(req).id, req.query.refresh === '1') }) }))
   router.delete('/account', asyncHandler(async (req, res) => { await service.disconnect(currentUser(req).id); res.json({ ok: true }) }))
   router.post('/login', asyncHandler(async (req, res) => { res.json({ login: await service.startLogin(currentUser(req).id) }) }))
+  // A reloaded or reopened page reattaches to the attempt that is still waiting for the phone.
+  router.get('/login', asyncHandler((req, res) => { res.json({ login: service.pendingLogin(currentUser(req).id) }) }))
   router.get('/login/:id', asyncHandler(async (req, res) => { res.json({ login: await service.pollLogin(currentUser(req).id, req.params.id) }) }))
   router.get('/publications', asyncHandler((req, res) => { res.json({ publications: service.list(currentUser(req).id) }) }))
   router.get('/publications/:id', asyncHandler((req, res) => { res.json({ publication: service.get(currentUser(req).id, req.params.id) }) }))

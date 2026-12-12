@@ -134,6 +134,40 @@ describe('WeChat session security', () => {
     expect(attempt.close).toHaveBeenCalled()
   })
 
+  it('completes a scan on the server after the page stopped polling', async () => {
+    const { service, alice, attempt, database } = setup()
+    vi.useFakeTimers()
+    try {
+      const login = await service.startLogin(alice.id)
+      expect(login.status).toBe('waiting')
+      expect(database.getWechatAccount(alice.id)).toBeNull()
+      attempt.poll.mockResolvedValue({ status: 'connected', qrCode: null, message: '已登录', state: session, name: '测试公众号' })
+      // The phone confirms after the tab was closed: no HTTP poll happens, only the timer.
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(database.getWechatAccount(alice.id)).toMatchObject({ status: 'connected', name: '测试公众号' })
+      expect(service.pendingLogin(alice.id)).toBeNull()
+      const polls = attempt.poll.mock.calls.length
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(attempt.poll.mock.calls.length).toBe(polls)
+      expect(attempt.close).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports the attempt still waiting for the phone so a reloaded page can resume it', async () => {
+    const { service, alice, bob, attempt } = setup()
+    expect(service.pendingLogin(alice.id)).toBeNull()
+    const login = await service.startLogin(alice.id)
+    expect(service.pendingLogin(alice.id)).toMatchObject({ id: login.id, status: 'waiting', qrCode: login.qrCode })
+    expect(service.pendingLogin(bob.id)).toBeNull()
+    attempt.poll.mockResolvedValue({ status: 'connected', qrCode: null, message: '已登录', state: session, name: '测试公众号' })
+    expect((await service.pollLogin(alice.id, login.id)).status).toBe('connected')
+    expect(service.pendingLogin(alice.id)).toBeNull()
+    await service.disconnect(alice.id)
+    expect(service.pendingLogin(alice.id)).toBeNull()
+  })
+
   it('persists a successful login and restores it with a new service instance', async () => {
     const { service, config, alice, driver, attempt, database } = setup()
     attempt.poll.mockResolvedValue({ status: 'connected', qrCode: null, message: '已登录', state: session, name: '测试公众号' })
@@ -399,6 +433,11 @@ describe('WeChat API authentication', () => {
     const loginResponse = await fetch(`${base}/api/wechat/login`, { method: 'POST', headers })
     const login = (await loginResponse.json() as { login: WechatLogin }).login
     const otherHeaders = { Authorization: `Bearer ${signToken(bob, config.jwtSecret)}` }
+    // A reloaded page resumes the attempt instead of starting a second browser.
+    const resumed = await fetch(`${base}/api/wechat/login`, { headers })
+    expect(resumed.headers.get('cache-control')).toBe('no-store')
+    expect(await resumed.json()).toEqual({ login: expect.objectContaining({ id: login.id, status: 'waiting' }) })
+    expect(await (await fetch(`${base}/api/wechat/login`, { headers: otherHeaders })).json()).toEqual({ login: null })
     expect((await fetch(`${base}/api/wechat/login/${login.id}`, { headers: otherHeaders })).status).toBe(404)
     const invalid = await fetch(`${base}/api/wechat/publications`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ renderId: 'bad-id', coverMediaId: 'bad-id', mode: 'publish' }) })
     expect(invalid.status).toBe(400)

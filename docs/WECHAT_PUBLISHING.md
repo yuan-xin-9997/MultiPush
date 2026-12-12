@@ -14,7 +14,7 @@
 
 每个 MultiPush 用户连接一个公众号，浏览器 context、会话与发布记录均按用户隔离。扫码成功后，Playwright 的 cookies/localStorage 状态用 AES-256-GCM 加密后写入 SQLite；加密绑定用户 ID，密钥位于 `DATA_DIR/.wechat-session-key`，独立于 JWT 密钥。API 不返回 Cookie、token 或完整浏览器状态。
 
-必须一起备份 SQLite、上传目录、`.jwt-secret` 和 `.wechat-session-key`。丢失公众号会话密钥需要重新扫码。二维码只存于内存，不写日志或数据库。登录请求五分钟后释放浏览器 context；登录中断或服务重启后可重新获取。
+必须一起备份 SQLite、上传目录、`.jwt-secret` 和 `.wechat-session-key`。丢失公众号会话密钥需要重新扫码。二维码只存于内存，不写日志或数据库。登录请求五分钟后释放浏览器 context；登录中断或服务重启后可重新获取。扫码结果由服务端持续跟进，浏览器标签页刷新、关闭或切到别的页面都不会丢失：手机确认后会话仍会写入数据库，重新打开发布页会自动接回仍在等待的二维码。手机上必须点选要登录的公众号，选完页面才会变成「已连接」。
 
 账号状态默认只读缓存；点「刷新状态」或实际发布时由发布流程校验会话并保存更新后的状态。微信可以主动使会话失效，系统不能承诺永久免扫码。断开连接清除本系统的会话和登录请求；不会删除微信上的草稿或文章。
 
@@ -40,6 +40,7 @@
 | --- | --- |
 | `GET /api/wechat/account` | 查询和校验账号状态 |
 | `POST /api/wechat/login` | 获取官方登录二维码 |
+| `GET /api/wechat/login` | 返回当前仍在等待手机的登录（刷新页面后接回，无则 `null`） |
 | `GET /api/wechat/login/:id` | 查询扫码结果 |
 | `DELETE /api/wechat/account` | 清除保存的会话 |
 | `POST /api/wechat/publications` | 提交 `{renderId, mode: "draft"或"publish", coverMediaId, author?, digest?, sourceUrl?}` |

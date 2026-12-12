@@ -26,6 +26,10 @@ app.use(express.json())
 app.get('/api/auth/me', (_req, res) => res.json({ user }))
 app.get('/api/wechat/account', (_req, res) => res.json({ account: { status: connected ? 'connected' : 'disconnected', name: connected ? '测试公众号' : null, checkedAt: connected ? time : null } }))
 app.post('/api/wechat/login', (_req, res) => { loginPolls = 0; res.json({ login: { id: 'login-1', status: 'waiting', qrCode, message: '请扫描二维码登录', expiresAt: new Date(Date.now() + 300000).toISOString() } }) })
+let pendingLogin = null
+const pendingAttempt = { id: 'login-pending', status: 'scanned', qrCode, message: '已扫码，请在手机微信里点选要登录的公众号；选完这里才会变成已连接', expiresAt: new Date(Date.now() + 300000).toISOString() }
+app.get('/api/wechat/login', (_req, res) => res.json({ login: pendingLogin }))
+app.get('/api/wechat/login/login-pending', (_req, res) => res.json({ login: pendingAttempt }))
 app.get('/api/wechat/login/login-1', (_req, res) => { loginPolls++; if (loginPolls >= 2) connected = true; res.json({ login: { id: 'login-1', status: connected ? 'connected' : 'scanned', qrCode: connected ? null : qrCode, message: connected ? '登录成功' : '已扫码，请在手机确认', expiresAt: new Date(Date.now() + 300000).toISOString() } }) })
 app.delete('/api/wechat/account', (_req, res) => { connected = false; res.json({ ok: true }) })
 app.get('/api/renders', (_req, res) => res.json({ renders: [render] }))
@@ -66,6 +70,14 @@ try {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto(`${base}/publish?renderId=render-1`)
+  // A reload while the phone is still confirming must reattach, not lose the scan.
+  pendingLogin = pendingAttempt
+  await page.reload()
+  await page.getByAltText('微信公众号登录二维码，请使用管理员微信扫码').waitFor()
+  await page.getByText('还没连上：手机微信里还需要点一下要登录的公众号。选完后这里会自动变成「已连接」，不用刷新页面。').waitFor()
+  await page.getByRole('button', { name: '关闭弹窗' }).click()
+  assert.equal(await page.getByRole('dialog').count(), 0, 'Reload must show the pending login dialog, closable again')
+  pendingLogin = null
   await page.getByRole('button', { name: '扫码连接', exact: true }).click()
   await page.getByAltText('微信公众号登录二维码，请使用管理员微信扫码').waitFor()
   await page.getByText('已连接', { exact: true }).waitFor({ timeout: 15000 })

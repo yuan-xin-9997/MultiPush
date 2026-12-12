@@ -444,7 +444,7 @@ export class PlaywrightWechatDriver implements WechatBrowserDriver {
           status,
           qrCode,
           message: scanned
-            ? chooseAccount ? '请在微信中选择要登录的公众号账号' : '请在微信中确认账号登录'
+            ? chooseAccount ? '已扫码，请在手机微信里点选要登录的公众号；选完这里才会变成已连接' : '已扫码，请在手机微信里确认登录'
             : risk ? `微信页面提示「${risk[0]}」，请稍后重试；多次出现请检查服务器网络环境`
             : '请使用公众号管理员微信扫码登录',
         }

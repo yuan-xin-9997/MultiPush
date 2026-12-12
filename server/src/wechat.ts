@@ -15,6 +15,7 @@ import type { WechatBrowserDriver, WechatLoginAttempt, WechatStorageState } from
 import { loadPublisherKey, encryptPublisherSession, decryptPublisherSession } from './publisher-session'
 
 const LOGIN_TTL = 5 * 60_000
+const LOGIN_POLL_INTERVAL = 2_500
 const now = () => new Date().toISOString()
 
 // A separate key preserves platform sessions when the application's JWT secret rotates.
@@ -30,7 +31,7 @@ export function decryptWechatSession(value: string, key: Buffer, userId: string)
   return decryptPublisherSession(value, key, userId)
 }
 
-type LoginEntry = { userId: string; value: WechatLogin; attempt: WechatLoginAttempt; timer: ReturnType<typeof setTimeout>; polling?: Promise<WechatLogin> }
+type LoginEntry = { userId: string; value: WechatLogin; attempt: WechatLoginAttempt; timer: ReturnType<typeof setTimeout>; ticker?: ReturnType<typeof setInterval>; polling?: Promise<WechatLogin> }
 type Article = Parameters<WechatBrowserDriver['publish']>[1]
 type PreparedArticle = Article & { externalImages: string[] }
 
@@ -113,6 +114,7 @@ export class WechatService {
         if (entry.userId !== userId) continue
         this.logins.delete(id)
         clearTimeout(entry.timer)
+        this.stopTicker(entry)
         await entry.attempt.close().catch(() => {})
       }
       const pendingLogins = [...this.logins.values()].filter((entry) => ['waiting', 'scanned'].includes(entry.value.status)).length
@@ -120,15 +122,23 @@ export class WechatService {
       const attempt = await this.driver.beginLogin()
       const id = randomUUID()
       const value: WechatLogin = { id, status: 'waiting', qrCode: null, message: '请用管理员微信扫码，并在手机上选择公众号', expiresAt: new Date(Date.now() + LOGIN_TTL).toISOString() }
+      let entry: LoginEntry
       const timer = setTimeout(() => {
-        const entry = this.logins.get(id)
-        if (!entry) return
+        if (this.logins.get(id) !== entry) return
+        this.stopTicker(entry)
         entry.value = { ...entry.value, status: 'expired', qrCode: null, message: '二维码已过期，请重新登录' }
         void attempt.close().catch(() => {})
         this.logins.delete(id)
       }, LOGIN_TTL)
-      timer.unref()
-      this.logins.set(id, { userId, value, attempt, timer })
+      timer.unref?.()
+      entry = { userId, value, attempt, timer }
+      this.logins.set(id, entry)
+      // Every login must finish server-side: the browser tab can be refreshed,
+      // closed or navigated away while the administrator is still confirming the
+      // account on the phone, and a confirmation that arrives later must still be
+      // stored instead of silently dropped.
+      entry.ticker = setInterval(() => { void this.followLogin(entry) }, LOGIN_POLL_INTERVAL)
+      entry.ticker.unref?.()
       return await this.pollLogin(userId, id)
     } finally { this.startingLogins.delete(userId) }
   }
@@ -147,14 +157,42 @@ export class WechatService {
           if (!result.state) throw new ApiError(502, 'wechat_login_failed', '微信没有返回有效会话，请重新扫码')
           this.saveState(userId, result.state, result.name)
         }
-        if (!['waiting', 'scanned'].includes(result.status)) await entry.attempt.close()
+        if (!['waiting', 'scanned'].includes(result.status)) {
+          this.stopTicker(entry)
+          await entry.attempt.close()
+        }
       } catch (error) {
         entry.value = { ...entry.value, status: 'failed', qrCode: null, message: error instanceof ApiError ? error.message : '读取登录状态失败，请刷新二维码重试' }
+        this.stopTicker(entry)
         await entry.attempt.close().catch(() => {})
       }
       return entry.value
     })().finally(() => { entry.polling = undefined })
     return entry.polling
+  }
+
+  /** The newest attempt still waiting for the phone, so a reloaded page can resume it. */
+  pendingLogin(userId: string): WechatLogin | null {
+    let latest: WechatLogin | null = null
+    for (const entry of this.logins.values()) {
+      if (entry.userId === userId && ['waiting', 'scanned'].includes(entry.value.status)) latest = entry.value
+    }
+    return latest
+  }
+
+  private stopTicker(entry: LoginEntry): void {
+    if (!entry.ticker) return
+    clearInterval(entry.ticker)
+    entry.ticker = undefined
+  }
+
+  /** Completes a scan without a browser tab; the phone may confirm long after the page was left. */
+  private async followLogin(entry: LoginEntry): Promise<void> {
+    if (this.logins.get(entry.value.id) !== entry || !['waiting', 'scanned'].includes(entry.value.status)) {
+      this.stopTicker(entry)
+      return
+    }
+    try { await this.pollLogin(entry.userId, entry.value.id) } catch { this.stopTicker(entry) }
   }
 
   async disconnect(userId: string): Promise<void> {
@@ -163,6 +201,7 @@ export class WechatService {
       if (entry.userId !== userId) continue
       this.logins.delete(id)
       clearTimeout(entry.timer)
+      this.stopTicker(entry)
       await entry.attempt.close().catch(() => {})
     }
     this.database.deleteWechatAccount(userId)
@@ -330,7 +369,7 @@ export class WechatService {
 
   async close(): Promise<void> {
     this.closed = true
-    for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt.close().catch(() => {}) }
+    for (const entry of this.logins.values()) { clearTimeout(entry.timer); this.stopTicker(entry); await entry.attempt.close().catch(() => {}) }
     this.logins.clear()
     await this.driver.close()
     await Promise.allSettled([...this.jobs.values(), ...this.checks.values()])

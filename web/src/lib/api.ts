@@ -442,6 +442,7 @@ export const api = {
   wechat: {
     account: (options?: { refresh?: boolean }) => request<{ account: WechatAccount }>(`/api/wechat/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: WechatLogin }>('/api/wechat/login', { method: 'POST' }),
+    pendingLogin: () => request<{ login: WechatLogin | null }>('/api/wechat/login', { cache: 'no-store' }),
     loginStatus: (id: string) => request<{ login: WechatLogin }>(`/api/wechat/login/${encodeURIComponent(id)}`, { cache: 'no-store' }),
     disconnect: () => request<{ ok: true }>('/api/wechat/account', { method: 'DELETE' }),
     listPublications: () => request<{ publications: WechatPublication[] }>('/api/wechat/publications', { cache: 'no-store' }),
