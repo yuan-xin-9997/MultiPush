@@ -190,9 +190,9 @@ describe('WeChat browser draft deletion', () => {
 })
 
 describe('WeChat QR login polling', () => {
-  it('never opens a second login page, which would overwrite the uuid the phone is confirming', async () => {
-    const bodyText = '扫码成功 请在微信中选择账号登录 重新扫码'
-    const loginHtml = '<html><body><img class="js_login_qrcode" src="/cgi-bin/scanloginqrcode?action=getqrcode&random=1"></body></html>'
+  const loginHtml = '<html><body>扫码成功 请在微信中选择账号登录</body></html>'
+  const makePage = (opts: { bodyText?: string; content?: () => Promise<string>; url?: () => string } = {}) => {
+    const bodyText = opts.bodyText ?? '扫码成功 请在微信中选择账号登录 重新扫码'
     const locator = (selector: string) => {
       const base = selector === 'body'
         ? { innerText: async () => bodyText }
@@ -205,105 +205,113 @@ describe('WeChat QR login polling', () => {
           }
       return Object.assign(base, { first: () => base })
     }
-    const page = {
+    return {
       goto: vi.fn(async () => null),
       waitForFunction: vi.fn(async () => null),
       isClosed: () => false,
-      content: async () => `<html><body>${bodyText}</body></html>`,
-      url: () => 'https://mp.weixin.qq.com/',
+      content: opts.content ?? (async () => loginHtml),
+      url: opts.url ?? (() => 'https://mp.weixin.qq.com/'),
       locator,
       bringToFront: vi.fn(async () => {}),
     }
-    const context = {
-      newPage: vi.fn(async () => page),
-      setDefaultTimeout: vi.fn(),
-      storageState: async () => deleteSession,
-      close: vi.fn(async () => {}),
-      request: { get: vi.fn(async () => ({ text: async () => loginHtml, url: () => 'https://mp.weixin.qq.com/' })) },
-    }
+  }
+  const makeContext = (page: unknown, cookies: { name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Lax' }[] = []) => ({
+    newPage: vi.fn(async () => page),
+    setDefaultTimeout: vi.fn(),
+    storageState: async () => deleteSession,
+    close: vi.fn(async () => {}),
+    cookies: vi.fn(async () => cookies),
+    request: { get: vi.fn(async () => ({ text: async () => loginHtml, url: () => 'https://mp.weixin.qq.com/' }) as never) },
+  })
+  const clockAfter = (start: number) => {
+    let clock = start
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    return (ms: number) => { clock += ms }
+  }
+  const launch = (context: unknown) => {
     vi.stubEnv('WECHAT_BROWSER_PATH', process.execPath)
     vi.spyOn(chromium, 'launch').mockResolvedValue({ newContext: async () => context, on: vi.fn(), close: async () => {} } as unknown as Browser)
-    let clock = 1_000_000
-    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  }
+
+  it('never opens a second page or re-requests the login page while the phone is confirming', async () => {
+    const page = makePage()
+    const context = makeContext(page)
+    launch(context)
+    const advance = clockAfter(1_000_000)
     const driver = new PlaywrightWechatDriver()
     try {
       const attempt = await driver.beginLogin()
       expect((await attempt.poll()).status).toBe('scanned')
-      // Eight seconds after the scan the driver probes the session over plain HTTP…
-      clock += 9_000
+      // Eight seconds after the scan the driver used to probe a session; it may
+      // now only look at cookies, because any extra request voids the uuid.
+      advance(9_000)
       expect((await attempt.poll()).status).toBe('scanned')
-      expect(context.request.get).toHaveBeenCalledTimes(1)
-      // …and never by loading another login page in the same context.
+      advance(9_000)
+      expect((await attempt.poll()).status).toBe('scanned')
+      expect(context.newPage).toHaveBeenCalledTimes(1)
+      expect(context.request.get).not.toHaveBeenCalled()
+      expect(context.cookies).toHaveBeenCalled()
+      await attempt.close()
+    } finally { await driver.close() }
+  })
+
+  it('completes the login when the session cookies arrive but the QR page never redirects', async () => {
+    const page = makePage()
+    const context = makeContext(page, [
+      { name: 'bizuin', value: '1', domain: 'mp.weixin.qq.com', path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' },
+      { name: 'slave_sid', value: '2', domain: 'mp.weixin.qq.com', path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' },
+    ])
+    launch(context)
+    const advance = clockAfter(2_000_000)
+    const driver = new PlaywrightWechatDriver()
+    try {
+      const attempt = await driver.beginLogin()
+      expect((await attempt.poll()).status).toBe('scanned')
+      advance(9_000)
+      expect(await attempt.poll()).toMatchObject({ status: 'connected', state: deleteSession })
       expect(context.newPage).toHaveBeenCalledTimes(1)
       await attempt.close()
     } finally { await driver.close() }
   })
 
-  it('treats a logged-in probe response as connected even when the QR page never redirects', async () => {
-    const bodyText = '扫码成功 请在微信中选择账号登录'
-    const locator = (selector: string) => {
-      const base = selector === 'body'
-        ? { innerText: async () => bodyText }
-        : { waitFor: async () => {}, count: async () => 1, evaluate: async () => true, screenshot: async () => Buffer.from('qr-png'), getAttribute: async () => '/cgi-bin/scanloginqrcode?action=getqrcode' }
-      return Object.assign(base, { first: () => base })
-    }
-    const page = {
-      goto: vi.fn(async () => null), waitForFunction: vi.fn(async () => null), isClosed: () => false,
-      content: async () => `<html><body>${bodyText}</body></html>`, url: () => 'https://mp.weixin.qq.com/',
-      locator, bringToFront: vi.fn(async () => {}),
-    }
-    const context = {
-      newPage: vi.fn(async () => page),
-      setDefaultTimeout: vi.fn(),
-      storageState: async () => deleteSession,
-      close: vi.fn(async () => {}),
-      request: { get: vi.fn(async () => ({ text: async () => '<script>var data={t:"456",user_name:"gh_probe",nick_name:"探针公众号"};</script>', url: () => 'https://mp.weixin.qq.com/' })) },
-    }
-    vi.stubEnv('WECHAT_BROWSER_PATH', process.execPath)
-    vi.spyOn(chromium, 'launch').mockResolvedValue({ newContext: async () => context, on: vi.fn(), close: async () => {} } as unknown as Browser)
-    let clock = 2_000_000
-    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  it('keeps waiting while only pre-login cookies exist', async () => {
+    const page = makePage({ bodyText: '微信扫一扫，选择公众平台账号登录' })
+    const context = makeContext(page, [
+      { name: 'uuid', value: 'x', domain: 'mp.weixin.qq.com', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' },
+    ])
+    launch(context)
+    const advance = clockAfter(3_000_000)
     const driver = new PlaywrightWechatDriver()
     try {
       const attempt = await driver.beginLogin()
-      expect((await attempt.poll()).status).toBe('scanned')
-      clock += 9_000
-      const connected = await attempt.poll()
-      expect(connected).toMatchObject({ status: 'connected', name: '探针公众号' })
-      expect(connected.state).toEqual(deleteSession)
-      expect(context.newPage).toHaveBeenCalledTimes(1)
+      expect((await attempt.poll()).status).toBe('waiting')
+      advance(9_000)
+      expect((await attempt.poll()).status).toBe('waiting')
       await attempt.close()
     } finally { await driver.close() }
   })
 
-  it('keeps polling when the probe returns the login page', async () => {
-    const bodyText = '请使用微信扫码登录'
-    const locator = (selector: string) => {
-      const base = selector === 'body'
-        ? { innerText: async () => bodyText }
-        : { waitFor: async () => {}, count: async () => 1, evaluate: async () => true, screenshot: async () => Buffer.from('qr-png'), getAttribute: async () => '/cgi-bin/scanloginqrcode?action=getqrcode' }
-      return Object.assign(base, { first: () => base })
-    }
-    const page = {
-      goto: vi.fn(async () => null), waitForFunction: vi.fn(async () => null), isClosed: () => false,
-      content: async () => `<html><body>${bodyText}</body></html>`, url: () => 'https://mp.weixin.qq.com/',
-      locator, bringToFront: vi.fn(async () => {}),
-    }
-    const context = {
-      newPage: vi.fn(async () => page), setDefaultTimeout: vi.fn(), storageState: async () => deleteSession,
-      close: vi.fn(async () => {}),
-      request: { get: vi.fn(async () => ({ text: async () => '<img class="js_login_qrcode" src="/cgi-bin/scanloginqrcode">', url: () => 'https://mp.weixin.qq.com/' })) },
-    }
-    vi.stubEnv('WECHAT_BROWSER_PATH', process.execPath)
-    vi.spyOn(chromium, 'launch').mockResolvedValue({ newContext: async () => context, on: vi.fn(), close: async () => {} } as unknown as Browser)
-    let clock = 3_000_000
-    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  it('survives the page being torn down while the phone confirmation navigates', async () => {
+    let calls = 0
+    let navigated = false
+    const page = makePage({
+      content: async () => {
+        calls++
+        if (calls === 2) throw new Error('Execution context was destroyed, most likely because of a navigation')
+        return navigated ? '<script>var data={t:"789",user_name:"gh_live",nick_name:"跳转公众号"};</script>' : loginHtml
+      },
+      url: () => navigated ? 'https://mp.weixin.qq.com/cgi-bin/home?t=home/index&lang=zh_CN&token=789' : 'https://mp.weixin.qq.com/',
+    })
+    const context = makeContext(page)
+    launch(context)
     const driver = new PlaywrightWechatDriver()
     try {
       const attempt = await driver.beginLogin()
-      expect((await attempt.poll()).status).toBe('waiting')
-      clock += 9_000
-      expect((await attempt.poll()).status).toBe('waiting')
+      expect((await attempt.poll()).status).toBe('scanned')
+      // The redirect after the phone confirmation races our DOM read.
+      expect((await attempt.poll()).status).toBe('scanned')
+      navigated = true
+      expect(await attempt.poll()).toMatchObject({ status: 'connected', name: '跳转公众号' })
       await attempt.close()
     } finally { await driver.close() }
   })

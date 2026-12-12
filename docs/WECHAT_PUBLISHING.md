@@ -14,7 +14,7 @@
 
 每个 MultiPush 用户连接一个公众号，浏览器 context、会话与发布记录均按用户隔离。扫码成功后，Playwright 的 cookies/localStorage 状态用 AES-256-GCM 加密后写入 SQLite；加密绑定用户 ID，密钥位于 `DATA_DIR/.wechat-session-key`，独立于 JWT 密钥。API 不返回 Cookie、token 或完整浏览器状态。
 
-必须一起备份 SQLite、上传目录、`.jwt-secret` 和 `.wechat-session-key`。丢失公众号会话密钥需要重新扫码。二维码只存于内存，不写日志或数据库。登录请求五分钟后释放浏览器 context；登录中断或服务重启后可重新获取。排查登录卡住的注意事项：微信把当前登录用的 `uuid` 保存在 `mp.weixin.qq.com` 的共享 cookie 里，同一个浏览器 context 内再打开一个登录页会覆盖它，导致手机上已经确认的扫码失效。因此会话探测只能用 `context.request`（纯 HTTP），不要在登录过程中 `context.newPage()` 打开登录页。
+必须一起备份 SQLite、上传目录、`.jwt-secret` 和 `.wechat-session-key`。丢失公众号会话密钥需要重新扫码。二维码只存于内存，不写日志或数据库。登录请求五分钟后释放浏览器 context；登录中断或服务重启后可重新获取。排查登录卡住的注意事项：微信把当前登录尝试绑在 `mp.weixin.qq.com` 的共享 `uuid` cookie 上，登录过程中**任何**对登录页的额外请求（尤其是 `context.newPage()` 打开第二个登录页，实测会改写 `uuid`）都会让手机上刚点的确认失效，页面永远停在「请在微信中选择账号登录」。会话探测因此只读 cookie，不发请求。
 
 扫码结果由服务端持续跟进，浏览器标签页刷新、关闭或切到别的页面都不会丢失：手机确认后会话仍会写入数据库，重新打开发布页会自动接回仍在等待的二维码。手机上必须点选要登录的公众号，选完页面才会变成「已连接」。
 

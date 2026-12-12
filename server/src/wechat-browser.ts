@@ -363,9 +363,12 @@ export class PlaywrightWechatDriver implements WechatBrowserDriver {
     let riskSaved = false
     let scannedAt = 0
     let lastSessionProbe = 0
-    return {
-      close,
-      poll: async () => {
+    let lastResult: Awaited<ReturnType<WechatLoginAttempt['poll']>> | null = null
+    // Reading the page races the redirect that WeChat performs the moment the
+    // phone confirms, and a single "Execution context was destroyed" used to
+    // abort the whole login. Keep the last known state instead: the next tick
+    // sees the logged-in page.
+    const pollOnce = async (): Promise<Awaited<ReturnType<WechatLoginAttempt['poll']>>> => {
         if (closed || page.isClosed() || Date.now() > deadline) {
           if (lastStatus !== 'expired') {
             lastStatus = 'expired'
@@ -401,24 +404,21 @@ export class PlaywrightWechatDriver implements WechatBrowserDriver {
         const scanned = isWechatLoginScanned(text)
         if (scanned) await page.bringToFront().catch(() => {})
         if (scanned && !scannedAt) scannedAt = Date.now()
-        // Some WeChat login flows set the session cookies after the phone
+        // Some login flows set the session cookies after the phone
         // confirmation but leave the QR page on "choose an account" forever.
-        // Probe with a plain HTTP request only: loading a second login page in
-        // this context overwrites the shared `uuid` cookie, which invalidates the
-        // QR the administrator is confirming on the phone (the page then never
-        // receives the approval, even though the phone reports success).
+        // Detect that by looking at the cookies only: WeChat keys the pending
+        // attempt to the browser's shared `uuid` cookie and drops it as soon as
+        // another request is made for the login page (a second page provably
+        // rewrites it), which silently voids the confirmation the administrator
+        // just tapped on the phone.
         if (scanned && scannedAt && Date.now() - scannedAt > 8_000 && Date.now() - lastSessionProbe > 8_000) {
           lastSessionProbe = Date.now()
-          try {
-            const probe = await context.request.get(HOME, { timeout: 15_000 })
-            const html = await probe.text()
-            const info = /scanloginqrcode|js_login_qrcode/i.test(html) ? null : parseWechatPage(html, probe.url())
-            if (info) {
-              lastStatus = 'connected'
-              console.log(`[wechat] login connected after post-scan probe name=${info.name}`)
-              return { status: 'connected', qrCode: null, message: '微信公众号已登录', state: await context.storageState(), name: info.name }
-            }
-          } catch { /* still waiting for the account selection */ }
+          const names = new Set((await context.cookies(HOME).catch(() => [])).map(cookie => cookie.name))
+          if (names.has('slave_sid') && names.has('bizuin')) {
+            lastStatus = 'connected'
+            console.log('[wechat] login connected: session cookies arrived while the QR page stayed put')
+            return { status: 'connected', qrCode: null, message: '微信公众号已登录', state: await context.storageState(), name: '微信公众号' }
+          }
         }
         // Post-scan states: the panel distinguishes "confirm on the phone"
         // from "choose an account" from "no account bound to this WeChat".
@@ -445,6 +445,17 @@ export class PlaywrightWechatDriver implements WechatBrowserDriver {
             : risk ? `微信页面提示「${risk[0]}」，请稍后重试；多次出现请检查服务器网络环境`
             : '请使用公众号管理员微信扫码登录',
         }
+    }
+    return {
+      close,
+      poll: async () => {
+        try {
+          lastResult = await pollOnce()
+        } catch (error) {
+          const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
+          console.warn(`[wechat] login poll retried after a page error: ${reason}`)
+        }
+        return lastResult ?? { status: 'waiting', qrCode, message: '请使用公众号管理员微信扫码登录' }
       },
     }
   }
