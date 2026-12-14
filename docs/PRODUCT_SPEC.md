@@ -30,7 +30,7 @@
    - 少数派：Matrix 长文预览、Markdown/HTML 下载、复制富文本，支持微信扫码保存草稿或立即发布。
    - 个人博客：Halo 博客文章预览、Markdown/HTML 下载、复制富文本，支持令牌连接后保存草稿或公开发布。
    - 支持“下载全部 ZIP”。
-7. 发布管理页：支持微信公众号、公众号贴图、知乎、微博、今日头条、百家号、豆瓣、掘金、CSDN、简书、V2EX、B站、抖音、少数派和个人博客；微信公众号、公众号贴图、知乎、少数派、个人博客、掘金、简书、今日头条、百家号、抖音支持平台草稿，B站图文支持平台草稿/公开发布、视频投稿提交审核，微博、豆瓣支持本地草稿，V2EX 为公开主题（无草稿），小红书保留手动发布。接入与限制见 `WECHAT_PUBLISHING.md`、`WECHATPIC_PUBLISHING.md`、`ZHIHU_PUBLISHING.md`、`WEIBO_PUBLISHING.md`、`TOUTIAO_PUBLISHING.md`、`BAIJIAHAO_PUBLISHING.md`、`DOUBAN_PUBLISHING.md`、`JUEJIN_PUBLISHING.md`、`CSDN_PUBLISHING.md`、`JIANSHU_PUBLISHING.md`、`V2EX_PUBLISHING.md`、`BILIBILI_PUBLISHING.md`、`DOUYIN_PUBLISHING.md`、`SSPAI_PUBLISHING.md` 与 `BLOG_PUBLISHING.md`。
+7. 发布管理页：支持微信公众号、公众号贴图、知乎、微博、今日头条、百家号、豆瓣、掘金、CSDN、简书、V2EX、B站、抖音、少数派和个人博客；微信公众号、公众号贴图、知乎、少数派、个人博客、掘金、简书、今日头条、百家号、抖音支持平台草稿，B站图文支持平台草稿/公开发布、视频投稿提交审核，微博、豆瓣支持本地草稿，V2EX 为公开主题（无草稿），小红书保留手动发布。知乎发布结束后会直接轮询文章编号，并在服务启动、定时任务和打开发布页时自动核实“结果待核实”的记录；确认已发布的自动标记成功，未确认的保持待核实，不会自动重复发布。接入与限制见 `WECHAT_PUBLISHING.md`、`WECHATPIC_PUBLISHING.md`、`ZHIHU_PUBLISHING.md`、`WEIBO_PUBLISHING.md`、`TOUTIAO_PUBLISHING.md`、`BAIJIAHAO_PUBLISHING.md`、`DOUBAN_PUBLISHING.md`、`JUEJIN_PUBLISHING.md`、`CSDN_PUBLISHING.md`、`JIANSHU_PUBLISHING.md`、`V2EX_PUBLISHING.md`、`BILIBILI_PUBLISHING.md`、`DOUYIN_PUBLISHING.md`、`SSPAI_PUBLISHING.md` 与 `BLOG_PUBLISHING.md`。
 8. AI 创作页：配置 OpenAI 兼容大模型接口、模型和按用户加密保存的 API Key；通过对话和工具读取用户内容库、素材、渲染与发布数据，创建/修改文章、生成排版、保存平台草稿、正式发布，并创建批量渲染、批量发布任务；对话支持上传图片/视频/文本文档作为附件，模型可按附件意图新建文章或视频内容（图片视觉识别 + mediaIds 插入文章/初始化视频时间线；文档全文作为写作素材）。
 9. 批量任务：内容库多选后支持批量渲染和批量发布；任务在服务端顺序执行，持久保存每项状态，页面可轮询进度并在完成后打开对应排版或发布记录。
 10. 响应式：桌面优先，至少 1024px 宽度体验完整；移动端可登录、浏览内容库、使用 AI 创作、查看渲染结果（编辑器可提示使用桌面端）。

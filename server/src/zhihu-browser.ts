@@ -8,19 +8,22 @@ import { PublisherContextCache } from './publisher-context-cache'
 import { ApiError } from './errors'
 import { prepareZhihuContent, zhihuEditorContent, verifyZhihuContent, zhihuImageUrl } from './zhihu-content'
 
-export interface ZhihuIdentity { accountId: string; name: string }
+export interface ZhihuIdentity { accountId: string; name: string; urlToken?: string }
 export interface ZhihuArticle { title: string; html: string; images: Map<string, PublisherImage>; cover?: PublisherImage; columnTitle?: string }
 export interface ZhihuPin { title: string; text: string; images: Map<string, PublisherImage> }
 export interface ZhihuLoginAttempt {
   poll(): Promise<{ status: 'waiting' | 'scanned' | 'connected' | 'expired' | 'failed'; qrCode: string | null; message: string; state?: PublisherStorageState; identity?: ZhihuIdentity }>
   close(): Promise<void>
 }
+export interface ZhihuCheckItem { remoteId: string | null; title: string; since?: number }
+export interface ZhihuPublicationCheck { remoteId: string | null; status: 'published' | 'draft' | 'missing' | 'unknown'; url: string | null; message: string }
 export interface ZhihuDriver {
   beginLogin(): Promise<ZhihuLoginAttempt>
   checkSession(state: PublisherStorageState): Promise<{ state: PublisherStorageState; identity: ZhihuIdentity }>
   listColumns(state: PublisherStorageState): Promise<{ state: PublisherStorageState; columns: ZhihuColumn[] }>
   publishPin(state: PublisherStorageState, pin: ZhihuPin, mode: 'draft' | 'publish', progress: (value: Partial<Pick<ZhihuPublication, 'message' | 'remoteId' | 'url'>>) => void): Promise<{ state: PublisherStorageState; status: 'published'; remoteId: string; url: string; message: string }>
-  checkPublication(state: PublisherStorageState, remoteId: string, title: string): Promise<{ state: PublisherStorageState; status: 'published' | 'draft' | 'missing' | 'unknown'; url: string | null; message: string }>
+  checkPublication(state: PublisherStorageState, remoteId: string, title: string): Promise<{ state: PublisherStorageState } & ZhihuPublicationCheck>
+  checkPublications(state: PublisherStorageState, items: ZhihuCheckItem[]): Promise<{ state: PublisherStorageState; identity: ZhihuIdentity; results: ZhihuPublicationCheck[] }>
   publish(state: PublisherStorageState, article: ZhihuArticle, mode: 'draft' | 'publish', progress: (value: Partial<Pick<ZhihuPublication, 'message' | 'remoteId' | 'url'>>) => void, resumeDraftId?: string): Promise<{ state: PublisherStorageState; status: 'draft' | 'published'; remoteId: string; url: string; message: string }>
   deleteDraft(state: PublisherStorageState, remoteId: string): Promise<{ state: PublisherStorageState; message: string }>
   close(): Promise<void>
@@ -43,13 +46,46 @@ export async function zhihuResponse(response: APIResponse, action: string): Prom
   return data
 }
 
-export function parseZhihuPublishedId(value: unknown): string | null {
+const numericId = (value: unknown): string | null => value !== null && value !== undefined && /^\d+$/.test(String(value)) ? String(value) : null
+
+function jsonValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) } catch { return value }
+}
+
+/**
+ * Zhihu's publish endpoint has returned the new article id in several shapes
+ * (`data.result.publish.id`, a JSON string, `data.id`, ...). Treat a missing id
+ * as "not parsed yet" rather than as a rejection: the caller can still confirm
+ * the known draft id, and only a non-zero code means the request was refused.
+ */
+export function parseZhihuPublishOutcome(value: unknown): { id: string | null; rejected: boolean; message: string } {
   const data = object(value)
-  if (data.code !== 0 && data.code !== '0') return null
-  let result = object(data.data).result
-  if (typeof result === 'string') { try { result = JSON.parse(result) } catch { return null } }
-  const id = object(object(result).publish).id
-  return id !== undefined && /^\d+$/.test(String(id)) ? String(id) : null
+  const message = typeof data.message === 'string' ? data.message : typeof data.msg === 'string' ? data.msg : ''
+  if (data.error || data.code === '' || data.code !== undefined && data.code !== null && Number(data.code) !== 0) return { id: null, rejected: true, message }
+  const payload = object(data.data)
+  const result = object(jsonValue(payload.result))
+  const candidates = [
+    object(result.publish).id, result.id,
+    payload.publish_id, object(payload.publish).id,
+    payload.article_id, object(payload.article).id,
+    payload.content_id, object(payload.content).id,
+    payload.id, data.id,
+  ]
+  return { id: candidates.map(numericId).find(Boolean) ?? null, rejected: false, message }
+}
+
+export function parseZhihuPublishedId(value: unknown): string | null {
+  return parseZhihuPublishOutcome(value).id
+}
+
+/** Zhihu may trim or normalize whitespace/full-width characters in titles. */
+export function normalizeZhihuTitle(value: string): string {
+  return value.normalize('NFKC').replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, '')
+}
+
+export function zhihuTitlesMatch(expected: string, actual: string): boolean {
+  return normalizeZhihuTitle(expected) === normalizeZhihuTitle(actual)
 }
 
 export class PlaywrightZhihuDriver implements ZhihuDriver {
@@ -81,7 +117,7 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
     const response = await context.request.get(`${HOME}api/v4/me`, { headers: { 'x-requested-with': 'fetch', Referer: HOME }, timeout: 20_000 })
     const data = await zhihuResponse(response, '检查知乎登录状态')
     if (!data.id || typeof data.name !== 'string') throw expired()
-    return { accountId: String(data.id), name: data.name }
+    return { accountId: String(data.id), name: data.name, ...(typeof data.url_token === 'string' ? { urlToken: data.url_token } : {}) }
   }
 
   async beginLogin(): Promise<ZhihuLoginAttempt> {
@@ -139,8 +175,7 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
     const context = await this.context(state)
     try {
       const identity = await this.identity(context)
-      const me = await zhihuResponse(await context.request.get(`${HOME}api/v4/me`, { headers: { 'x-requested-with': 'fetch', Referer: HOME }, timeout: 15_000 }), '检查知乎账号')
-      const urlToken = typeof me.url_token === 'string' ? me.url_token : ''
+      const urlToken = identity.urlToken || ''
       if (!urlToken) return { state: await context.storageState(), columns: [] }
       const response = await context.request.get(`${HOME}api/v4/members/${encodeURIComponent(urlToken)}/column-contributions?offset=0&limit=50&include=data%5B*%5D.column.articles_count%2Cvoteup_count`, {
         headers: { 'x-requested-with': 'fetch', Referer: `${HOME}people/${encodeURIComponent(urlToken)}/columns` },
@@ -160,42 +195,69 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
     } finally { await this.releaseContext(context) }
   }
 
-  async checkPublication(state: PublisherStorageState, remoteId: string, title: string) {
-    if (!/^\d+$/.test(remoteId)) throw new ApiError(400, 'zhihu_draft_invalid', '远端编号无效，无法自动核实')
-    const context = await this.context(state)
-    try {
-      const identity = await this.identity(context)
-      const headers = { 'x-requested-with': 'fetch', Referer: `${COLUMN}p/${remoteId}/edit` }
+  private async checkOne(context: BrowserContext, accountId: string, urlToken: string, item: ZhihuCheckItem): Promise<ZhihuPublicationCheck> {
+    const { title } = item
+    const remoteId = item.remoteId && /^\d+$/.test(item.remoteId) ? item.remoteId : null
+    const headers = { 'x-requested-with': 'fetch', Referer: remoteId ? `${COLUMN}p/${remoteId}/edit` : COLUMN }
+    let articleExists = false, draftExists = false
+    if (remoteId) {
       const publishedResponse = await context.request.get(`${COLUMN}api/articles/${remoteId}`, { headers, timeout: 15_000 })
       if (publishedResponse.status() !== 404) {
         const published = await zhihuResponse(publishedResponse, '重新核实知乎文章')
-        if (String(published.id) === remoteId && published.title === title && String(object(published.author).id) === identity.accountId && (published.state === 'published' || published.is_published === true)) {
-          return { state: await context.storageState(), status: 'published' as const, url: `${COLUMN}p/${remoteId}`, message: '已重新核实：知乎确认该文章已发布' }
+        articleExists = true
+        if (String(published.id) === remoteId && zhihuTitlesMatch(title, String(published.title || '')) && String(object(published.author).id) === accountId && (published.state === 'published' || published.is_published === true)) {
+          return { remoteId, status: 'published', url: `${COLUMN}p/${remoteId}`, message: '已重新核实：知乎确认该文章已发布' }
         }
       }
       const response = await context.request.get(`${COLUMN}api/articles/${remoteId}/draft`, { headers, timeout: 15_000 })
-      if (publishedResponse.status() === 404 && response.status() === 404) {
-        return { state: await context.storageState(), status: 'missing' as const, url: null, message: '原知乎文章和草稿均不存在。请确认未发布；确认后再次提交将重新上传图片并创建草稿' }
-      }
       if (response.status() !== 404) {
         const draft = await zhihuResponse(response, '重新核实知乎草稿')
-        if (String(draft.id) === remoteId && draft.title === title && String(object(draft.author).id) === identity.accountId && draft.state === 'draft' && draft.has_publishing_draft === false) {
-          return { state: await context.storageState(), status: 'draft' as const, url: `${COLUMN}p/${remoteId}/edit`, message: '知乎仍有这份草稿。请确认未通过其他记录发布，再选择“已核实未发布，允许重试”' }
+        draftExists = true
+        if (String(draft.id) === remoteId && zhihuTitlesMatch(title, String(draft.title || '')) && String(object(draft.author).id) === accountId) {
+          if (draft.state === 'draft' && draft.has_publishing_draft === false) return { remoteId, status: 'draft', url: `${COLUMN}p/${remoteId}/edit`, message: '知乎仍有这份草稿。请确认未通过其他记录发布，再选择“已核实未发布，允许重试”' }
+          if (draft.state === 'published' || draft.has_publishing_draft === true) return { remoteId, status: 'unknown', url: `${COLUMN}p/${remoteId}`, message: '知乎正在处理这篇草稿的发布，请稍后再次核实' }
         }
       }
-      return { state: await context.storageState(), status: 'unknown' as const, url: null, message: '知乎暂未给出可确认的发布结果，请核对知乎后台后选择人工核实结果' }
+    }
+    // The draft/article id may have changed (or is missing on older records);
+    // fall back to the author's recent article list before declaring a miss.
+    if (!articleExists) {
+      const found = await this.findPublishedByTitle(context, urlToken, accountId, title, item.since)
+      if (found) return { remoteId: found.id, status: 'published', url: `${COLUMN}p/${found.id}`, message: '已重新核实：在知乎文章列表中找到这篇文章' }
+    }
+    if (remoteId && !articleExists && !draftExists) return { remoteId, status: 'missing', url: null, message: '原知乎文章和草稿均不存在。请确认未发布；确认后再次提交将重新上传图片并创建草稿' }
+    if (!remoteId) return { remoteId: null, status: 'unknown', url: null, message: '该记录没有知乎文章编号，且未能按标题找到已发布文章，请人工核实' }
+    return { remoteId, status: 'unknown', url: null, message: '知乎暂未给出可确认的发布结果，请核对知乎后台后选择人工核实结果' }
+  }
+
+  async checkPublications(state: PublisherStorageState, items: ZhihuCheckItem[]) {
+    if (!items.length) return { state, identity: { accountId: '', name: '' }, results: [] }
+    const context = await this.context(state)
+    try {
+      const identity = await this.identity(context)
+      const urlToken = identity.urlToken || ''
+      const results: ZhihuPublicationCheck[] = []
+      for (const item of items) {
+        results.push(await this.checkOne(context, identity.accountId, urlToken, item))
+        if (items.length > 1) await new Promise(resolve => setTimeout(resolve, 350))
+      }
+      return { state: await context.storageState(), identity, results }
     } catch (error) {
       if (error instanceof ApiError) throw error
       throw new ApiError(502, 'zhihu_check_failed', '重新核实知乎结果未完成，请稍后重试或人工核实')
     } finally { await this.releaseContext(context) }
   }
 
-  private async findPublishedByTitle(context: BrowserContext, accountId: string, title: string, since: number): Promise<{ id: string; url: string } | null> {
+  async checkPublication(state: PublisherStorageState, remoteId: string, title: string) {
+    if (!/^\d+$/.test(remoteId)) throw new ApiError(400, 'zhihu_draft_invalid', '远端编号无效，无法自动核实')
+    const result = await this.checkPublications(state, [{ remoteId, title }])
+    return { ...result.results[0], state: result.state }
+  }
+
+  private async findPublishedByTitle(context: BrowserContext, urlToken: string, accountId: string, title: string, since?: number): Promise<{ id: string; url: string } | null> {
     try {
-      const me = await zhihuResponse(await context.request.get(`${HOME}api/v4/me`, { headers: { 'x-requested-with': 'fetch', Referer: HOME }, timeout: 15_000 }), '检查知乎账号')
-      const urlToken = typeof me.url_token === 'string' ? me.url_token : ''
       if (!urlToken) return null
-      const response = await context.request.get(`${HOME}api/v4/members/${encodeURIComponent(urlToken)}/articles?limit=20&offset=0`, {
+      const response = await context.request.get(`${HOME}api/v4/members/${encodeURIComponent(urlToken)}/articles?limit=30&offset=0`, {
         headers: { 'x-requested-with': 'fetch', Referer: `${HOME}people/${encodeURIComponent(urlToken)}/articles` },
         timeout: 20_000,
       })
@@ -203,12 +265,14 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
       const body = await response.json().catch(() => null) as { data?: Array<Record<string, unknown>> } | null
       const articles = Array.isArray(body?.data) ? body.data : []
       const match = articles
-        .filter(item => item.title === title && String(object(item.author).id) === accountId)
+        .filter(item => zhihuTitlesMatch(title, String(item.title || '')) && String(object(item.author).id) === accountId)
         .sort((left, right) => Number(right.updated || right.created || 0) - Number(left.updated || left.created || 0))[0]
-      if (!match || typeof match.id !== 'string' && typeof match.id !== 'number') return null
+      if (!match) return null
+      const id = numericId(match.id)
+      if (!id) return null
       const time = Number(match.updated || match.created || 0)
-      if (time > 0 && time < since - 300) return null
-      return { id: String(match.id), url: `${COLUMN}p/${match.id}` }
+      if (since !== undefined && time > 0 && time < since - 300) return null
+      return { id, url: `${COLUMN}p/${id}` }
     } catch {
       return null
     }
@@ -219,7 +283,7 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
     const context = await this.context(state)
     let submitted = false
     try {
-      await this.identity(context)
+      const identity = await this.identity(context)
       const page = await context.newPage()
       let publishedId = ''
       page.on('response', response => {
@@ -300,7 +364,7 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
     const context = await this.context(state)
     let remoteId = resumeDraftId || '', writeRequested = false, publishSubmitted = false
     try {
-      await this.identity(context)
+      const identity = await this.identity(context)
       const cookies = await context.cookies([HOME, COLUMN])
       const headers = { 'x-requested-with': 'fetch', 'x-xsrftoken': cookies.find(cookie => cookie.name === '_xsrf')?.value || '', Referer: `${COLUMN}write`, Origin: COLUMN.slice(0, -1) }
       const read = async (id: string, kind: 'draft' | 'published') => {
@@ -353,10 +417,18 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
       const page = await context.newPage()
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
       if (/signin/.test(page.url())) throw expired()
-      let publishedId: string | null = null, rejected = false
+      let publishedId: string | null = null, rejected = false, rejectedMessage = '', responded = false
       page.on('response', response => {
-        if (response.request().method() !== 'POST' || new URL(response.url()).pathname !== '/api/v4/content/publish') return
-        void response.json().then(data => { publishedId = parseZhihuPublishedId(data); rejected = !publishedId }, () => {})
+        if (response.request().method() !== 'POST') return
+        let path = ''
+        try { path = new URL(response.url()).pathname } catch { return }
+        if (!path.endsWith('/api/v4/content/publish')) return
+        void response.json().then(data => {
+          responded = true
+          const outcome = parseZhihuPublishOutcome(data)
+          if (outcome.id) publishedId = outcome.id
+          if (outcome.rejected) { rejected = true; rejectedMessage = outcome.message }
+        }, () => { responded = true })
       })
       if (article.columnTitle) {
         progress({ message: `正在选择知乎专栏：${article.columnTitle}` })
@@ -376,7 +448,7 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
       const responseTimeout = Math.max(0, Number(process.env.ZHIHU_PUBLISH_RESPONSE_TIMEOUT_MS ?? 45_000))
       const responseDeadline = Date.now() + responseTimeout
       let confirmed = false
-      while (Date.now() < responseDeadline && !publishedId && !rejected) {
+      while (Date.now() < responseDeadline && !publishedId && !rejected && !responded) {
         if (!confirmed) {
           const panel = page.locator('[role="dialog"], .PublishPanel').last()
           const button = panel.getByRole('button', { name: /^(?:确认发布|发布|确定)$/ }).last()
@@ -384,33 +456,77 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
         }
         await page.waitForTimeout(500)
       }
-      if (rejected) throw new ApiError(502, 'zhihu_publish_rejected', '知乎未确认发布成功，请打开草稿检查账号权限及发布设置')
-      if (!publishedId) {
-        const identity = await this.identity(context)
+      if (!publishedId && !rejected) {
+        // Publishing a draft keeps the draft's article id on Zhihu, but the
+        // publish response shape changes from time to time. Poll the article
+        // itself as the primary evidence instead of depending on that response.
+        const probe = async (id: string) => {
+          const response = await context.request.get(`${COLUMN}api/articles/${id}`, { headers, timeout: 20_000 })
+          if (response.status() === 404) return null
+          if (response.status() === 401) throw expired()
+          const data = await zhihuResponse(response, '核对知乎文章')
+          return String(data.id) === id && zhihuTitlesMatch(article.title, String(data.title || '')) && String(object(data.author).id) === identity.accountId && (data.state === 'published' || data.is_published === true) ? data : null
+        }
         const confirmTimeout = Math.max(0, Number(process.env.ZHIHU_CONFIRM_TIMEOUT_MS ?? 120_000))
         const confirmationDeadline = Date.now() + confirmTimeout
-        while (Date.now() < confirmationDeadline && !publishedId && !rejected) {
-          const remaining = Math.max(0, Math.ceil((confirmationDeadline - Date.now()) / 1000))
-          progress({ message: `知乎已收到发布请求，正在自动确认文章是否公开（最多再等 ${remaining} 秒）` })
-          const found = await this.findPublishedByTitle(context, identity.accountId, article.title, startedAt)
-          if (found) {
-            publishedId = found.id
-            progress({ message: '已找到知乎文章，正在核对正文与公开状态' })
-            break
+        let lastProbe = 0, lastSearch = 0
+        while (Date.now() < confirmationDeadline && !publishedId) {
+          const now = Date.now(), remaining = Math.max(0, Math.ceil((confirmationDeadline - now) / 1000))
+          if (!confirmed) {
+            const panel = page.locator('[role="dialog"], .PublishPanel').last()
+            const button = panel.getByRole('button', { name: /^(?:确认发布|发布|确定)$/ }).last()
+            if (await button.isVisible().catch(() => false)) { confirmed = true; await button.click().catch(() => {}) }
           }
-          await page.waitForTimeout(5000)
+          if (now - lastProbe >= 3000) {
+            lastProbe = now
+            progress({ message: `知乎已收到发布请求，正在自动确认文章是否公开（最多再等 ${remaining} 秒）` })
+            for (const candidate of new Set([remoteId, ...(publishedId ? [publishedId] : [])])) {
+              if (!candidate) continue
+              if (await probe(candidate)) { publishedId = candidate; break }
+            }
+          }
+          if (!publishedId && now - lastSearch >= 15_000) {
+            lastSearch = now
+            const found = await this.findPublishedByTitle(context, identity.urlToken || '', identity.accountId, article.title, startedAt)
+            if (found) publishedId = found.id
+          }
+          if (!publishedId) await page.waitForTimeout(1200)
         }
       }
+      if (rejected && !publishedId) throw new ApiError(502, 'zhihu_publish_rejected', rejectedMessage ? `知乎未确认发布成功（${rejectedMessage.slice(0, 80)}），请打开草稿检查账号权限及发布设置` : '知乎未确认发布成功，请打开草稿检查账号权限及发布设置')
       if (!publishedId) throw new ApiError(502, 'zhihu_publish_unverified', '知乎发布结果在等待约 2 分钟后仍未能确认，请核对知乎后台，避免重复发布')
-      const published = await read(publishedId, 'published')
-      if (String(published.id) !== publishedId || published.title !== article.title || !['published', 'PUBLISHED'].includes(String(published.state)) && published.is_published !== true) throw new ApiError(502, 'zhihu_publish_unverified', '知乎尚未确认文章公开状态，请到知乎后台核实')
+      // Even when the publish response reported an id, Zhihu may still show
+      // the article as processing for a few seconds. The response id and the
+      // draft id can also differ; accept whichever one becomes public.
+      let published: Data | null = null, confirmedId = ''
+      const candidates = [...new Set([publishedId, remoteId].filter((value): value is string => !!value))]
+      const publishedDeadline = Date.now() + 20_000
+      while (Date.now() < publishedDeadline && !published) {
+        for (const candidate of candidates) {
+          const response = await context.request.get(`${COLUMN}api/articles/${candidate}`, { headers, timeout: 30_000 })
+          if (response.status() === 404) continue
+          const data = await zhihuResponse(response, '核对知乎文章')
+          if (!(data.state === 'published' || data.is_published === true) || String(data.id) !== candidate || !zhihuTitlesMatch(article.title, String(data.title || '')) || String(object(data.author).id) !== identity.accountId) continue
+          published = data
+          publishedId = candidate
+          confirmedId = candidate
+          break
+        }
+        if (!published) await new Promise(resolve => setTimeout(resolve, 2000))
+      }
+      if (!published) throw new ApiError(502, 'zhihu_publish_unverified', '知乎尚未确认文章公开状态，请到知乎后台核实')
       verifyZhihuContent(content, String(published.content || ''))
-      return { state: await context.storageState(), status: 'published' as const, remoteId: publishedId, url: `${COLUMN}p/${publishedId}`, message: '已发布到知乎，并核对文章内容与发布状态' }
+      return { state: await context.storageState(), status: 'published' as const, remoteId: confirmedId, url: `${COLUMN}p/${confirmedId}`, message: '已发布到知乎，并核对文章内容与发布状态' }
     } catch (error) {
       const code = error instanceof ApiError ? error.code : ''
-      if (publishSubmitted || writeRequested && !remoteId && !['zhihu_rejected', 'zhihu_session_expired', 'zhihu_security_check'].includes(code)) {
+      if (publishSubmitted) {
+        // A refused or unconfirmed publish must stay "uncertain": the request
+        // was already sent, so the article may exist even though we could not
+        // confirm it. Only these two codes carry a more precise message.
+        if (error instanceof ApiError && ['zhihu_publish_rejected', 'zhihu_publish_unverified'].includes(code)) throw error
         throw new ApiError(502, 'zhihu_result_uncertain', '知乎请求已提交，但最终结果未能核实；请先查看知乎草稿和文章，避免重复发布')
       }
+      if (writeRequested && !remoteId && !['zhihu_rejected', 'zhihu_session_expired', 'zhihu_security_check'].includes(code)) throw new ApiError(502, 'zhihu_result_uncertain', '知乎请求已提交，但最终结果未能核实；请先查看知乎草稿和文章，避免重复发布')
       if (error instanceof ApiError) throw error
       throw new ApiError(502, 'zhihu_preparation_failed', remoteId ? '知乎操作中断，已保留草稿，请在知乎后台检查' : '知乎准备步骤失败，尚未提交文章，请检查网络后重试')
     } finally { await this.releaseContext(context) }

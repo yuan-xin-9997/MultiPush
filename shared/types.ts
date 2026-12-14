@@ -745,6 +745,14 @@ export interface ZhihuResolveInput {
   articleUrl?: string
 }
 
+export interface ZhihuReconcileResult {
+  checked: number
+  published: number
+  remaining: number
+  skipped: boolean
+  message: string
+}
+
 export interface XhsAccount {
   status: 'disconnected' | 'connected' | 'expired'
   name: string | null

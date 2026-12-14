@@ -2908,6 +2908,10 @@ export class Database {
     return row ? { encryptedSession: text(row.encrypted_session), accountId: text(row.account_id), name: nullableText(row.name), status: row.status === 'expired' ? 'expired' : 'connected', checkedAt: text(row.checked_at) } : null
   }
 
+  listZhihuAccounts(): Array<{ userId: string; status: ZhihuAccountSession['status'] }> {
+    return this.all('SELECT user_id, status FROM zhihu_accounts').map(row => ({ userId: text(row.user_id), status: row.status === 'expired' ? 'expired' : 'connected' }))
+  }
+
   saveZhihuAccount(userId: string, values: ZhihuAccountSession): void {
     this.run(`INSERT INTO zhihu_accounts (user_id, encrypted_session, account_id, name, status, checked_at)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET encrypted_session = excluded.encrypted_session,
@@ -2944,6 +2948,10 @@ export class Database {
 
   listZhihuPublications(userId: string): ZhihuPublication[] {
     return this.all('SELECT * FROM zhihu_publications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 50', [userId]).map(row => this.mapZhihuPublication(row))
+  }
+
+  listUncertainZhihuPublications(userId: string, limit = 30): ZhihuPublication[] {
+    return this.all("SELECT * FROM zhihu_publications WHERE user_id = ? AND status = 'uncertain' ORDER BY created_at DESC, id DESC LIMIT ?", [userId, limit]).map(row => this.mapZhihuPublication(row))
   }
 
   updateZhihuPublication(userId: string, id: string, values: Partial<Pick<ZhihuPublication, 'status' | 'message' | 'url' | 'remoteId'>>): ZhihuPublication | null {

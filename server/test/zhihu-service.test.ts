@@ -34,6 +34,7 @@ function setup(persistent = false) {
     beginLogin: vi.fn<ZhihuDriver['beginLogin']>().mockResolvedValue(attempt),
     checkSession: vi.fn<ZhihuDriver['checkSession']>().mockResolvedValue({ state: session, identity }),
     checkPublication: vi.fn<ZhihuDriver['checkPublication']>().mockResolvedValue({ state: session, status: 'unknown', url: null, message: '暂不能自动确认，请人工核实' }),
+    checkPublications: vi.fn<ZhihuDriver['checkPublications']>().mockImplementation(async (_state, items) => ({ state: session, identity, results: items.map(item => ({ remoteId: item.remoteId, status: 'unknown' as const, url: null, message: '暂不能自动确认，请人工核实' })) })),
     publish: vi.fn<ZhihuDriver['publish']>().mockImplementation(async (_state, _article, mode) => ({ state: session, status: mode === 'draft' ? 'draft' : 'published', remoteId: '123', url: `https://zhuanlan.zhihu.com/p/123${mode === 'draft' ? '/edit' : ''}`, message: '完成' })),
     deleteDraft: vi.fn<ZhihuDriver['deleteDraft']>().mockResolvedValue({ state: session, message: '已删除知乎草稿' }),
     close: vi.fn(async () => {}),
@@ -305,8 +306,69 @@ describe('Zhihu account lifecycle and publishing', () => {
     expect(driver.publish).not.toHaveBeenCalled()
   })
 
+  it('reconciles a batch of uncertain results and only succeeds the confirmed ones', async () => {
+    const { database, service, driver, alice, seed } = setup()
+    seed()
+    const published = database.createZhihuPublication(alice.id, { renderId: 'render-1', title: '已发布文章', mode: 'publish', idempotencyKey: 'key-1' })
+    const draft = database.createZhihuPublication(alice.id, { renderId: 'render-2', title: '仍在草稿', mode: 'publish', idempotencyKey: 'key-2' })
+    const settled = database.createZhihuPublication(alice.id, { renderId: 'render-3', title: '已人工确认', mode: 'publish', idempotencyKey: 'key-3' })
+    database.updateZhihuPublication(alice.id, published.id, { status: 'uncertain', remoteId: '111' })
+    database.updateZhihuPublication(alice.id, draft.id, { status: 'uncertain', remoteId: '222' })
+    database.updateZhihuPublication(alice.id, settled.id, { status: 'published', remoteId: '333' })
+    driver.checkPublications.mockImplementationOnce(async (_state, items) => ({ state: session, identity, results: items.map(item => item.remoteId === '111'
+      ? { remoteId: '111', status: 'published' as const, url: 'https://zhuanlan.zhihu.com/p/111', message: '已重新核实：知乎确认该文章已发布' }
+      : { remoteId: '222', status: 'draft' as const, url: 'https://zhuanlan.zhihu.com/p/222/edit', message: '知乎仍有这份草稿，请核对后再决定是否重新发布' }) }))
+    expect(await service.reconcile(alice.id, { manual: true })).toMatchObject({ checked: 2, published: 1, remaining: 1, skipped: false })
+    expect(service.get(alice.id, published.id)).toMatchObject({ status: 'published', remoteId: '111', url: 'https://zhuanlan.zhihu.com/p/111', resolutions: [{ action: 'check' }] })
+    expect(service.get(alice.id, draft.id)).toMatchObject({ status: 'uncertain', message: '知乎仍有这份草稿，请核对后再决定是否重新发布' })
+    expect(service.get(alice.id, draft.id).resolutions).toHaveLength(0)
+    expect(service.get(alice.id, settled.id)).toMatchObject({ status: 'published', remoteId: '333' })
+    expect(driver.publish).not.toHaveBeenCalled()
+  })
+
+  it('skips automatic reconciliation during cooldown and honors manual checks and id filters', async () => {
+    const { database, service, alice, seed } = setup()
+    seed()
+    const job = database.createZhihuPublication(alice.id, { renderId: 'render', title: '标题', mode: 'publish', idempotencyKey: 'key' })
+    database.updateZhihuPublication(alice.id, job.id, { status: 'uncertain', remoteId: '123' })
+    expect(await service.reconcile(alice.id)).toMatchObject({ checked: 1, skipped: false })
+    expect(await service.reconcile(alice.id)).toMatchObject({ checked: 0, skipped: true })
+    expect(await service.reconcile(alice.id, { manual: true })).toMatchObject({ checked: 1, skipped: false })
+    const other = database.createZhihuPublication(alice.id, { renderId: 'render-2', title: '另一篇', mode: 'publish', idempotencyKey: 'key-2' })
+    database.updateZhihuPublication(alice.id, other.id, { status: 'uncertain', remoteId: '456' })
+    expect(await service.reconcile(alice.id, { ids: [job.id] })).toMatchObject({ checked: 1, skipped: false })
+    expect(await service.reconcile(alice.id, { ids: [other.id] })).toMatchObject({ checked: 1, skipped: false })
+  })
+
+  it('returns a no-op summary when nothing is uncertain and expires the session on auth failure', async () => {
+    const { database, service, driver, alice, seed } = setup()
+    seed()
+    expect(await service.reconcile(alice.id, { manual: true })).toMatchObject({ checked: 0, published: 0, message: '没有待核实的知乎发布记录' })
+    const job = database.createZhihuPublication(alice.id, { renderId: 'render', title: '标题', mode: 'publish', idempotencyKey: 'key' })
+    database.updateZhihuPublication(alice.id, job.id, { status: 'uncertain', remoteId: '123' })
+    driver.checkPublications.mockRejectedValueOnce(new ApiError(409, 'zhihu_session_expired', '知乎登录已失效，请重新扫码'))
+    await expect(service.reconcile(alice.id, { manual: true })).rejects.toMatchObject({ code: 'zhihu_session_expired' })
+    expect(database.getZhihuAccount(alice.id)?.status).toBe('expired')
+    expect(service.get(alice.id, job.id).status).toBe('uncertain')
+  })
+
+  it('rejects reconciliation before the account is connected', async () => {
+    const { service, alice } = setup()
+    await expect(service.reconcile(alice.id, { manual: true })).rejects.toMatchObject({ code: 'zhihu_session_expired' })
+  })
+
+  it('keeps an unverified publish uncertain instead of failing it', async () => {
+    const { database, service, driver, alice, seed, article } = setup()
+    seed()
+    const render = article()
+    driver.publish.mockRejectedValueOnce(new ApiError(502, 'zhihu_publish_unverified', '知乎发布结果在等待约 2 分钟后仍未能确认，请核对知乎后台，避免重复发布'))
+    const publication = await service.publish(alice.id, { renderId: render.id, mode: 'publish' }, 'http://localhost')
+    expect(await finished(service, alice.id, publication.id)).toMatchObject({ status: 'uncertain', message: expect.stringContaining('仍未能确认') })
+    expect(database.listUncertainZhihuPublications(alice.id)).toHaveLength(1)
+  })
+
   it('authenticates API access, validates inputs, isolates records and keeps responses credential-free', async () => {
-    const { database, config, driver, alice, bob } = setup()
+    const { database, config, driver, alice, bob, seed } = setup()
     const app = createApp(config, database, undefined, driver); services.push(app.locals.zhihu)
     const server = app.listen(0, '127.0.0.1'); servers.push(server); await once(server, 'listening')
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`, headers = { Authorization: `Bearer ${signToken(alice, config.jwtSecret)}` }
@@ -324,6 +386,15 @@ describe('Zhihu account lifecycle and publishing', () => {
     expect((await resolve(headers, { action: 'delete' })).status).toBe(400)
     expect((await resolve(headers, { action: 'not_published' })).status).toBe(200)
     expect((await resolve(headers, { action: 'not_published' })).status).toBe(409)
+
+    seed()
+    const uncertain = database.createZhihuPublication(alice.id, { renderId: 'render-2', title: '待核实文章', mode: 'publish', idempotencyKey: 'key-2' })
+    database.updateZhihuPublication(alice.id, uncertain.id, { status: 'uncertain', remoteId: '456' })
+    driver.checkPublications.mockResolvedValueOnce({ state: session, identity, results: [{ remoteId: '456', status: 'published', url: 'https://zhuanlan.zhihu.com/p/456', message: '已重新核实' }] })
+    const reconciled = await fetch(`${base}/api/zhihu/publications/reconcile`, { method: 'POST', headers })
+    expect(reconciled.status).toBe(200)
+    expect(await reconciled.json()).toMatchObject({ result: { checked: 1, published: 1 } })
+    expect(app.locals.zhihu.get(alice.id, uncertain.id).status).toBe('published')
   })
 })
 

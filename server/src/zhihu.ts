@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { load } from 'cheerio'
-import type { PublicationDeletion, ZhihuAccount, ZhihuColumn, ZhihuLogin, ZhihuPublishInput, ZhihuPublication, ZhihuResolveInput } from '../../shared/types'
+import type { PublicationDeletion, ZhihuAccount, ZhihuColumn, ZhihuLogin, ZhihuPublishInput, ZhihuPublication, ZhihuReconcileResult, ZhihuResolveInput } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -14,6 +14,10 @@ import { prepareZhihuContent, zhihuImageUrl } from './zhihu-content'
 import type { ZhihuArticle, ZhihuDriver, ZhihuIdentity, ZhihuLoginAttempt, ZhihuPin } from './zhihu-browser'
 
 const TTL = 5 * 60_000
+const RECONCILE_LIMIT = 30
+const RECONCILE_COOLDOWN = 10 * 60_000
+const RECONCILE_INTERVAL = 20 * 60_000
+const VERIFY_DELAY = 90_000
 const now = () => new Date().toISOString()
 type LoginEntry = { userId: string; value: ZhihuLogin; attempt?: ZhihuLoginAttempt; timer: ReturnType<typeof setTimeout>; preparing?: Promise<void>; polling?: Promise<ZhihuLogin> }
 
@@ -23,12 +27,23 @@ export class ZhihuService {
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
   private readonly checks = new Map<string, Promise<ZhihuAccount>>()
+  private readonly reconciles = new Map<string, Promise<ZhihuReconcileResult>>()
+  private readonly reconciledAt = new Map<string, number>()
+  private readonly verifyTimers = new Set<ReturnType<typeof setTimeout>>()
   private readonly actions: PlatformActionGuard
+  private readonly sweeper: ReturnType<typeof setInterval>
   private closed = false
 
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: ZhihuDriver) {
     this.key = loadPublisherKey(config.dataDir, 'zhihu')
     this.actions = new PlatformActionGuard(database, 'zhihu')
+    this.sweeper = setInterval(() => this.sweep(), RECONCILE_INTERVAL)
+    this.sweeper.unref()
+    // After a restart, finish the verification left over from an interrupted
+    // deployment without waiting for the user to open the publishing page.
+    const initial = setTimeout(() => { this.verifyTimers.delete(initial); this.sweep() }, VERIFY_DELAY)
+    initial.unref()
+    this.verifyTimers.add(initial)
   }
 
   private idle(userId: string): void {
@@ -237,6 +252,97 @@ export class ZhihuService {
     return value
   }
 
+  /**
+   * Re-check uncertain publications in one browser session. Only records that
+   * Zhihu confirms as published are updated; everything else stays uncertain so
+   * a failed write can never be replayed automatically.
+   */
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<ZhihuReconcileResult> {
+    if (this.closed) throw new ApiError(503, 'zhihu_unavailable', '知乎服务正在停止，请稍后重试')
+    const running = this.reconciles.get(userId)
+    if (running) {
+      // A per-record retry must not be dropped just because another batch is
+      // already running; run it after the current batch settles.
+      if (!options.ids?.length) return running
+      return running.catch(() => undefined).then(() => this.reconcile(userId, options))
+    }
+    if (options.manual) this.idle(userId)
+    else if (this.active.has(userId)) return { checked: 0, published: 0, remaining: 0, skipped: true, message: '知乎操作正在进行，完成后会自动核实' }
+    const account = this.database.getZhihuAccount(userId)
+    if (!account || account.status === 'expired') throw new ApiError(409, 'zhihu_session_expired', '请先在系统中扫码登录知乎')
+    const candidates = options.ids?.length
+      ? options.ids.map(id => this.database.getZhihuPublication(userId, id)).filter((item): item is ZhihuPublication => !!item && item.status === 'uncertain')
+      : this.database.listUncertainZhihuPublications(userId, RECONCILE_LIMIT)
+    if (!candidates.length) return { checked: 0, published: 0, remaining: 0, skipped: false, message: '没有待核实的知乎发布记录' }
+    if (!options.manual && !options.ids?.length && Date.now() - (this.reconciledAt.get(userId) ?? 0) < RECONCILE_COOLDOWN) {
+      return { checked: 0, published: 0, remaining: candidates.length, skipped: true, message: '刚刚自动核实过，稍后会继续检查' }
+    }
+    const task = this.runReconcile(userId, candidates).finally(() => {
+      this.reconciledAt.set(userId, Date.now())
+      this.reconciles.delete(userId)
+    })
+    this.reconciles.set(userId, task)
+    return task
+  }
+
+  private async runReconcile(userId: string, candidates: ZhihuPublication[]): Promise<ZhihuReconcileResult> {
+    this.active.add(userId)
+    try {
+      const { state, identity, results } = await this.driver.checkPublications(this.state(userId), candidates.map(item => ({
+        remoteId: item.remoteId,
+        title: item.title,
+        since: Number.isFinite(Date.parse(item.createdAt)) ? Math.floor(Date.parse(item.createdAt) / 1000) : undefined,
+      })))
+      this.save(userId, state, identity)
+      let published = 0
+      for (const [index, publication] of candidates.entries()) {
+        const result = results[index]
+        if (!result) continue
+        if (result.status === 'published') {
+          const message = /^已(?:重新)?核实/.test(result.message) ? result.message : `已自动核实：${result.message}`
+          if (this.database.resolveZhihuPublication(userId, publication.id, 'check', { status: 'published', message, url: result.url, remoteId: result.remoteId || publication.remoteId })) published += 1
+        } else if (result.message) {
+          this.database.updateZhihuPublication(userId, publication.id, { message: result.message })
+        }
+      }
+      const remaining = candidates.length - published
+      return {
+        checked: candidates.length,
+        published,
+        remaining,
+        skipped: false,
+        message: published ? `已自动核实 ${published} 条知乎发布记录，确认文章已发布` : remaining ? '已自动核实，暂未确认新的文章；稍后会继续检查' : '没有待核实的知乎发布记录',
+      }
+    } catch (error) {
+      this.expire(userId, error)
+      throw error
+    } finally { this.active.delete(userId) }
+  }
+
+  /** Background trigger: silently skip when busy or nothing is pending. */
+  private autoReconcile(userId: string): void {
+    if (this.closed || this.active.has(userId)) return
+    const account = this.database.getZhihuAccount(userId)
+    if (!account || account.status !== 'connected') return
+    if (!this.database.listUncertainZhihuPublications(userId, 1).length) return
+    void this.reconcile(userId).catch(() => {})
+  }
+
+  private sweep(): void {
+    if (this.closed) return
+    for (const account of this.database.listZhihuAccounts()) if (account.status === 'connected') this.autoReconcile(account.userId)
+  }
+
+  private scheduleReconcile(userId: string, id: string): void {
+    if (this.closed) return
+    const timer = setTimeout(() => {
+      this.verifyTimers.delete(timer)
+      void this.reconcile(userId, { ids: [id] }).catch(() => {})
+    }, VERIFY_DELAY)
+    timer.unref()
+    this.verifyTimers.add(timer)
+  }
+
   async remove(userId: string, id: string): Promise<PublicationDeletion> {
     this.idle(userId)
     const current = this.get(userId, id)
@@ -296,7 +402,7 @@ export class ZhihuService {
   private async recheck(userId: string, id: string, state: PublisherStorageState, current: ZhihuPublication): Promise<void> {
     try {
       const result = current.remoteId ? await this.driver.checkPublication(state, current.remoteId, current.title) : { status: 'unknown', url: null, message: '没有可核对的远端编号，请在知乎后台核实后选择人工核实结果' }
-      this.database.resolveZhihuPublication(userId, id, 'check', { status: result.status === 'published' ? 'published' : 'uncertain', message: result.message, url: result.url || current.url, remoteId: current.remoteId })
+      this.database.resolveZhihuPublication(userId, id, 'check', { status: result.status === 'published' ? 'published' : 'uncertain', message: result.message, url: result.url || current.url, remoteId: 'remoteId' in result ? result.remoteId || current.remoteId : current.remoteId })
     } catch (error) {
       this.expire(userId, error)
       this.database.resolveZhihuPublication(userId, id, 'check', { status: 'uncertain', message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果', url: current.url, remoteId: current.remoteId })
@@ -374,17 +480,21 @@ export class ZhihuService {
       this.database.updateZhihuPublication(userId, id, result)
     } catch (error) {
       this.expire(userId, error)
-      const uncertain = !(error instanceof ApiError) || ['zhihu_result_uncertain', 'zhihu_draft_missing'].includes(error.code)
+      const uncertain = !(error instanceof ApiError) || ['zhihu_result_uncertain', 'zhihu_draft_missing', 'zhihu_publish_unverified', 'zhihu_publish_rejected'].includes(error.code)
       this.database.updateZhihuPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '知乎操作中断，结果未确认，请先核对知乎后台，避免重复提交' })
+      if (uncertain) this.scheduleReconcile(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    clearInterval(this.sweeper)
+    for (const timer of this.verifyTimers) clearTimeout(timer)
+    this.verifyTimers.clear()
     const pending = [...this.logins.values()].flatMap(entry => [entry.preparing, entry.polling].filter(value => value !== undefined))
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt?.close().catch(() => {}) }
     this.logins.clear()
     await this.driver.close()
-    await Promise.allSettled([...pending, ...this.jobs.values(), ...this.checks.values()])
+    await Promise.allSettled([...pending, ...this.jobs.values(), ...this.checks.values(), ...this.reconciles.values()])
   }
 }

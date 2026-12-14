@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type Browser, type APIResponse } from 'playwright-core'
 import { load } from 'cheerio'
-import { PlaywrightZhihuDriver, parseZhihuPublishedId, zhihuResponse, type ZhihuArticle } from '../src/zhihu-browser'
+import { PlaywrightZhihuDriver, parseZhihuPublishOutcome, parseZhihuPublishedId, zhihuResponse, type ZhihuArticle } from '../src/zhihu-browser'
 import { ApiError } from '../src/errors'
 import { zhihuEditorContent } from '../src/zhihu-content'
 
@@ -11,7 +11,7 @@ const response = (data: unknown, status = 200) => ({ status: () => status, ok: (
 
 afterEach(async () => { for (const driver of drivers.splice(0)) await driver.close(); vi.restoreAllMocks(); vi.unstubAllEnvs() })
 
-function fixture(options: { mismatch?: boolean; createTimeout?: boolean; publishTimeout?: boolean; publishNoResponse?: boolean; draftId?: string; existing?: boolean; existingSpacing?: boolean; checkState?: 'published' | 'draft' | 'reviewing'; foreignAuthor?: boolean } = {}) {
+function fixture(options: { mismatch?: boolean; createTimeout?: boolean; publishTimeout?: boolean; publishNoResponse?: boolean; sameIdOnPublish?: boolean; responseWithoutId?: boolean; draftId?: string; existing?: boolean; existingSpacing?: boolean; checkState?: 'published' | 'draft' | 'reviewing'; foreignAuthor?: boolean } = {}) {
   const draftId = options.draftId || '123'
   let saved: Record<string, unknown> = { id: draftId, state: 'draft' }, publishListener: (value: unknown) => void = () => {}
   let deleted = false
@@ -35,10 +35,17 @@ function fixture(options: { mismatch?: boolean; createTimeout?: boolean; publish
   })
   const click = vi.fn(async () => {
     if (options.publishTimeout) throw Error('timeout with secret-cookie')
-    saved = { ...saved, id: '456', state: 'published', title: article.title, content: zhihuEditorContent(article.html.replace('https://external.test/image.png', 'https://pic4.zhimg.com/uploaded.png')) }
-    if (!options.publishNoResponse) publishListener({ request: () => ({ method: () => 'POST' }), url: () => 'https://www.zhihu.com/api/v4/content/publish', json: async () => ({ code: 0, data: { result: JSON.stringify({ publish: { id: '456' } }) } }) })
+    const publishedId = options.sameIdOnPublish ? draftId : '456'
+    saved = { ...saved, id: publishedId, state: 'published', title: article.title, author: { id: 'account' }, content: zhihuEditorContent(article.html.replace('https://external.test/image.png', 'https://pic4.zhimg.com/uploaded.png')) }
+    if (!options.publishNoResponse) publishListener({ request: () => ({ method: () => 'POST' }), url: () => 'https://www.zhihu.com/api/v4/content/publish', json: async () => options.responseWithoutId ? ({ code: 0, data: {} }) : ({ code: 0, data: { result: JSON.stringify({ publish: { id: publishedId } }) } }) })
   })
-  const page = { goto: vi.fn(), url: () => 'https://zhuanlan.zhihu.com/p/123/edit', on: (_event: string, listener: typeof publishListener) => { publishListener = listener }, getByRole: () => ({ first: () => ({ click }) }), waitForTimeout: vi.fn() }
+  const page = {
+    goto: vi.fn(), url: () => 'https://zhuanlan.zhihu.com/p/123/edit',
+    on: (_event: string, listener: typeof publishListener) => { publishListener = listener },
+    getByRole: () => ({ first: () => ({ click }) }),
+    locator: () => ({ last: () => ({ getByRole: () => ({ last: () => ({ isVisible: async () => false, click: async () => {} }) }) }) }),
+    waitForTimeout: vi.fn(),
+  }
   const context = { setDefaultTimeout: vi.fn(), storageState: async () => state, cookies: async () => [{ name: '_xsrf', value: 'test-xsrf' }], close: vi.fn(async () => {}), newPage: async () => page, request: { post, patch, get, delete: remove } }
   vi.stubEnv('ZHIHU_BROWSER_PATH', process.execPath)
   vi.spyOn(chromium, 'launch').mockResolvedValue({ newContext: async () => context, on: vi.fn(), close: async () => {} } as unknown as Browser)
@@ -138,6 +145,19 @@ describe('Zhihu browser publishing', () => {
     expect(get.mock.calls.map(call => call[0])).toContain('https://zhuanlan.zhihu.com/api/articles/456')
   })
 
+  it('confirms publication by polling the draft article id when the response carries no id', async () => {
+    vi.stubEnv('ZHIHU_CONFIRM_TIMEOUT_MS', '3000')
+    const { driver, article } = fixture({ sameIdOnPublish: true, responseWithoutId: true })
+    expect(await driver.publish(state, article, 'publish', vi.fn())).toMatchObject({ status: 'published', remoteId: '123', url: 'https://zhuanlan.zhihu.com/p/123' })
+  })
+
+  it('matches titles that differ only by spacing and checks a batch in one session', async () => {
+    const { driver, post } = fixture({ checkState: 'published' })
+    const batch = await driver.checkPublications(state, [{ remoteId: '123', title: '测 试 文 章' }, { remoteId: '999', title: '另一篇文章' }])
+    expect(batch.results).toMatchObject([{ status: 'published', remoteId: '123' }, { status: 'missing' }])
+    expect(post).not.toHaveBeenCalled()
+  })
+
   it('finds the newly published article by title when the publish response never arrives', async () => {
     vi.stubEnv('ZHIHU_PUBLISH_RESPONSE_TIMEOUT_MS', '0')
     vi.stubEnv('ZHIHU_CONFIRM_TIMEOUT_MS', '1000')
@@ -161,6 +181,9 @@ describe('Zhihu browser publishing', () => {
   it('does not infer publication success from an accepted response, missing ID, or malformed data', () => {
     for (const value of [{}, { code: '', data: { result: { publish: { id: '123' } } } }, { code: 0 }, { code: 0, data: { result: 'bad' } }, { code: 1, data: { result: { publish: { id: 123 } } } }]) expect(parseZhihuPublishedId(value)).toBeNull()
     expect(parseZhihuPublishedId({ code: 0, data: { result: '{"publish":{"id":123}}' } })).toBe('123')
+    expect(parseZhihuPublishOutcome({ code: 0, data: { id: 456 } })).toEqual({ id: '456', rejected: false, message: '' })
+    expect(parseZhihuPublishOutcome({ code: 0, data: { article: { id: '789' } } })).toMatchObject({ id: '789', rejected: false })
+    expect(parseZhihuPublishOutcome({ error: { code: 1 }, message: '内容正在审核' })).toMatchObject({ id: null, rejected: true, message: '内容正在审核' })
   })
 })
 
