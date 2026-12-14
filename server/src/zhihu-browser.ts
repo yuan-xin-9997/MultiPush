@@ -220,9 +220,11 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
       }
     }
     // The draft/article id may have changed (or is missing on older records);
-    // fall back to the author's recent article list before declaring a miss.
+    // fall back to the author's article list before declaring a miss. Older
+    // records can sit pages deep, and their article may predate the record by
+    // minutes because the draft was created first.
     if (!articleExists) {
-      const found = await this.findPublishedByTitle(context, urlToken, accountId, title, item.since)
+      const found = await this.findPublishedByTitle(context, urlToken, accountId, title, item.since, { pages: 10, slackSeconds: 30 * 86_400 })
       if (found) return { remoteId: found.id, status: 'published', url: `${COLUMN}p/${found.id}`, message: '已重新核实：在知乎文章列表中找到这篇文章' }
     }
     if (remoteId && !articleExists && !draftExists) return { remoteId, status: 'missing', url: null, message: '原知乎文章和草稿均不存在。请确认未发布；确认后再次提交将重新上传图片并创建草稿' }
@@ -254,25 +256,32 @@ export class PlaywrightZhihuDriver implements ZhihuDriver {
     return { ...result.results[0], state: result.state }
   }
 
-  private async findPublishedByTitle(context: BrowserContext, urlToken: string, accountId: string, title: string, since?: number): Promise<{ id: string; url: string } | null> {
+  private async findPublishedByTitle(context: BrowserContext, urlToken: string, accountId: string, title: string, since?: number, options: { pages?: number; slackSeconds?: number } = {}): Promise<{ id: string; url: string } | null> {
     try {
       if (!urlToken) return null
-      const response = await context.request.get(`${HOME}api/v4/members/${encodeURIComponent(urlToken)}/articles?limit=30&offset=0`, {
-        headers: { 'x-requested-with': 'fetch', Referer: `${HOME}people/${encodeURIComponent(urlToken)}/articles` },
-        timeout: 20_000,
-      })
-      if (!response.ok()) return null
-      const body = await response.json().catch(() => null) as { data?: Array<Record<string, unknown>> } | null
-      const articles = Array.isArray(body?.data) ? body.data : []
-      const match = articles
-        .filter(item => zhihuTitlesMatch(title, String(item.title || '')) && String(object(item.author).id) === accountId)
-        .sort((left, right) => Number(right.updated || right.created || 0) - Number(left.updated || left.created || 0))[0]
-      if (!match) return null
-      const id = numericId(match.id)
-      if (!id) return null
-      const time = Number(match.updated || match.created || 0)
-      if (since !== undefined && time > 0 && time < since - 300) return null
-      return { id, url: `${COLUMN}p/${id}` }
+      const pages = Math.max(1, options.pages ?? 1), slack = options.slackSeconds ?? 300
+      let oldest = 0
+      for (let page = 0; page < pages; page++) {
+        const response = await context.request.get(`${HOME}api/v4/members/${encodeURIComponent(urlToken)}/articles?limit=20&offset=${page * 20}`, {
+          headers: { 'x-requested-with': 'fetch', Referer: `${HOME}people/${encodeURIComponent(urlToken)}/articles` },
+          timeout: 20_000,
+        })
+        if (!response.ok()) return null
+        const body = await response.json().catch(() => null) as { data?: Array<Record<string, unknown>> } | null
+        const articles = Array.isArray(body?.data) ? body.data : []
+        if (!articles.length) break
+        const match = articles
+          .filter(item => zhihuTitlesMatch(title, String(item.title || '')) && String(object(item.author).id) === accountId)
+          .sort((left, right) => Number(right.updated || right.created || 0) - Number(left.updated || left.created || 0))[0]
+        if (match) {
+          const id = numericId(match.id)
+          const time = Number(match.updated || match.created || 0)
+          if (id && (since === undefined || !time || time >= since - slack)) return { id, url: `${COLUMN}p/${id}` }
+        }
+        oldest = Math.min(...articles.map(item => Number(item.created || item.updated || 0)).filter(Boolean))
+        if (!oldest || (since !== undefined && oldest < since - slack)) break
+      }
+      return null
     } catch {
       return null
     }

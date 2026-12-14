@@ -11,7 +11,7 @@ const response = (data: unknown, status = 200) => ({ status: () => status, ok: (
 
 afterEach(async () => { for (const driver of drivers.splice(0)) await driver.close(); vi.restoreAllMocks(); vi.unstubAllEnvs() })
 
-function fixture(options: { mismatch?: boolean; createTimeout?: boolean; publishTimeout?: boolean; publishNoResponse?: boolean; sameIdOnPublish?: boolean; responseWithoutId?: boolean; draftId?: string; existing?: boolean; existingSpacing?: boolean; checkState?: 'published' | 'draft' | 'reviewing'; foreignAuthor?: boolean } = {}) {
+function fixture(options: { mismatch?: boolean; createTimeout?: boolean; publishTimeout?: boolean; publishNoResponse?: boolean; sameIdOnPublish?: boolean; responseWithoutId?: boolean; deepTitle?: boolean; draftId?: string; existing?: boolean; existingSpacing?: boolean; checkState?: 'published' | 'draft' | 'reviewing'; foreignAuthor?: boolean } = {}) {
   const draftId = options.draftId || '123'
   let saved: Record<string, unknown> = { id: draftId, state: 'draft' }, publishListener: (value: unknown) => void = () => {}
   let deleted = false
@@ -26,6 +26,11 @@ function fixture(options: { mismatch?: boolean; createTimeout?: boolean; publish
     if (url.endsWith('/me')) return response({ id: 'account', name: '作者', url_token: 'author' })
     if (url.includes('/column-contributions')) return response({ data: [{ column: { id: 'c_123', title: '测试专栏', articles_count: 2 } }] })
     if (options.publishNoResponse && url.includes('/api/v4/members/author/articles')) return response({ data: [{ id: '456', title: '测试文章', author: { id: 'account' }, updated: Math.floor(Date.now() / 1000) }] })
+    if (options.deepTitle && url.includes('/api/v4/members/author/articles')) {
+      const offset = Number(new URL(url).searchParams.get('offset'))
+      if (offset === 20) return response({ data: [{ id: '210', title: '测试文章', author: { id: 'account' }, created: Math.floor(Date.now() / 1000) - 540 }] })
+      return response({ data: [{ id: '1', title: '另一篇文章', author: { id: 'account' }, created: Math.floor(Date.now() / 1000) }] })
+    }
     if (url === `https://zhuanlan.zhihu.com/api/articles/${draftId}/draft` && !deleted || saved.state === 'published' && url === `https://zhuanlan.zhihu.com/api/articles/${saved.id}`) return response({ ...saved, ...(options.mismatch ? { content: '<p>丢失的内容</p>' } : {}) })
     return response({ error: { code: 4041 } }, 404)
   })
@@ -156,6 +161,13 @@ describe('Zhihu browser publishing', () => {
     const batch = await driver.checkPublications(state, [{ remoteId: '123', title: '测 试 文 章' }, { remoteId: '999', title: '另一篇文章' }])
     expect(batch.results).toMatchObject([{ status: 'published', remoteId: '123' }, { status: 'missing' }])
     expect(post).not.toHaveBeenCalled()
+  })
+
+  it('pages through the article list to find an older record published under another id', async () => {
+    const { driver } = fixture({ deepTitle: true })
+    const since = Math.floor(Date.now() / 1000)
+    const result = await driver.checkPublications(state, [{ remoteId: '999', title: '测 试 文 章', since }])
+    expect(result.results[0]).toMatchObject({ status: 'published', remoteId: '210', url: 'https://zhuanlan.zhihu.com/p/210' })
   })
 
   it('finds the newly published article by title when the publish response never arrives', async () => {
