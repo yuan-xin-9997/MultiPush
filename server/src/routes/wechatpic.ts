@@ -3,6 +3,7 @@ import { currentUser } from '../auth'
 import { asyncHandler } from '../errors'
 import { parseInput, wechatpicConnectSchema, wechatpicPublishSchema } from '../validation'
 import type { WechatpicService } from '../wechatpic'
+import { reconcileSchema } from './publication-reconcile'
 
 export function createWechatpicRouter(service: WechatpicService): Router {
   const router = Router()
@@ -14,6 +15,10 @@ export function createWechatpicRouter(service: WechatpicService): Router {
   }))
   router.delete('/account', asyncHandler(async (req, res) => { await service.disconnect(currentUser(req).id); res.json({ ok: true }) }))
   router.get('/publications', asyncHandler((req, res) => { res.json({ publications: service.list(currentUser(req).id) }) }))
+  router.post('/publications/reconcile', asyncHandler(async (req, res) => {
+    const body = parseInput(reconcileSchema, req.body)
+    res.json({ result: await service.reconcile(currentUser(req).id, { manual: true, ids: body.ids }) })
+  }))
   router.get('/publications/:id', asyncHandler((req, res) => { res.json({ publication: service.get(currentUser(req).id, req.params.id) }) }))
   router.delete('/publications/:id', asyncHandler(async (req, res) => { res.json(await service.remove(currentUser(req).id, req.params.id)) }))
   router.post('/publications', asyncHandler(async (req, res) => {

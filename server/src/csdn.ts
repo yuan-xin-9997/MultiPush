@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { CsdnAccount, CsdnLogin, CsdnPublication, CsdnPublishInput, CsdnResolveInput, PublicationDeletion } from '../../shared/types'
+import type { CsdnAccount, CsdnLogin, CsdnPublication, CsdnPublishInput, CsdnResolveInput, PublicationDeletion, PublicationReconcileResult } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
 import { PlatformActionGuard } from './platform-actions'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, type PublisherStorageState } from './publisher-session'
 import { csdnArticleUrl, parseCsdnArticleId } from './csdn-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 import type { CsdnArticle, CsdnDriver, CsdnIdentity, CsdnLoginAttempt } from './csdn-browser'
 
 const TTL = 5 * 60_000
@@ -32,6 +33,7 @@ export class CsdnService {
   private readonly logins = new Map<string, LoginEntry>()
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
+  private readonly verifier: PublicationVerifier
   private readonly checks = new Map<string, Promise<CsdnAccount>>()
   private readonly actions: PlatformActionGuard
   private closed = false
@@ -39,6 +41,21 @@ export class CsdnService {
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: CsdnDriver) {
     this.key = loadPublisherKey(config.dataDir, 'csdn')
     this.actions = new PlatformActionGuard(database, 'csdn')
+    this.verifier = new PublicationVerifier({
+      platform: 'csdn',
+      label: 'CSDN',
+      users: () => database.listUncertainPublicationUsers('csdn'),
+      hasAccount: userId => database.getCsdnAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('csdn', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('csdn', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveCsdnPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateCsdnPublication(userId, record.id, { message }) },
+    })
   }
 
   private idle(userId: string): void {
@@ -246,6 +263,33 @@ export class CsdnService {
     } finally { if (!handedOff) this.active.delete(userId) }
   }
 
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    let state = this.state(userId)
+    const account = this.database.getCsdnAccount(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getCsdnPublication(userId, record.id)
+      if (!current?.remoteId) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的文章编号，请到CSDN 后台核实后选择人工核实结果' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId, current.title, current.url)
+        state = result.state
+        if (account) this.save(userId, result.state, { accountId: account.accountId, name: account.name || account.accountId })
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
+  }
+
   private async recheck(userId: string, id: string, state: PublisherStorageState, current: CsdnPublication): Promise<void> {
     try {
       const result = current.remoteId
@@ -302,11 +346,13 @@ export class CsdnService {
       const code = error instanceof ApiError ? error.code : ''
       const uncertain = !(error instanceof ApiError) || ['csdn_result_uncertain', 'csdn_security_check'].includes(code)
       this.database.updateCsdnPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : 'CSDN 操作中断，结果未确认，请先核对 CSDN 草稿箱和文章列表，避免重复发布' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     const pending = [...this.logins.values()].flatMap(entry => [entry.preparing, entry.polling].filter(value => value !== undefined))
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt?.close().catch(() => {}) }
     this.logins.clear()

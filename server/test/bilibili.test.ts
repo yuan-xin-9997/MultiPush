@@ -59,6 +59,7 @@ function state(): PublisherStorageState {
 
 class FakeBilibiliDriver implements BilibiliDriver {
   articleCalls: BilibiliArticleInput[] = []
+  nextArticle: { status: 'draft' | 'published' | 'uncertain'; remoteId: string | null; url: string | null; message: string } | null = null
   async beginLogin() {
     return {
       poll: async () => ({ status: 'connected' as const, qrCode: null, message: 'ok', state: state(), identity: { accountId: '42', name: '测试 UP 主' } }),
@@ -70,11 +71,12 @@ class FakeBilibiliDriver implements BilibiliDriver {
     this.articleCalls.push(article)
     return {
       state: state(),
-      result: mode === 'draft'
+      result: this.nextArticle ?? (mode === 'draft'
         ? { status: 'draft' as const, remoteId: '123', url: 'https://member.bilibili.com/platform/upload/text?aid=123', message: '已保存草稿' }
-        : { status: 'published' as const, remoteId: '456', url: 'https://www.bilibili.com/opus/456', message: '已发布' },
+        : { status: 'published' as const, remoteId: '456', url: 'https://www.bilibili.com/opus/456', message: '已发布' }),
     }
   }
+  async checkArticle() { return { status: 'draft' as const, remoteId: '123', message: '图文仍在草稿箱' } }
   async close() {}
 }
 
@@ -219,6 +221,29 @@ describe('Bilibili service', () => {
     expect(driver.articleCalls[0].title.length).toBeLessThanOrEqual(40)
     expect(driver.articleCalls[0].html).toContain('data-multipush-image="0"')
     expect(driver.articleCalls[0].html.indexOf('小节')).toBeLessThan(driver.articleCalls[0].html.indexOf('data-multipush-image'))
+    service.close()
+  })
+
+  it('reconciles an uncertain article back to draft without resubmitting', async () => {
+    const { database, config } = setup()
+    const user = database.createUser({ username: 'bili_reconcile', email: 'bili-reconcile@example.com', passwordHash: 'hash', displayName: 'UP' })
+    writeFileSync(path.join(config.uploadsDir, 'a.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7XkAAAAASUVORK5CYII=', 'base64'))
+    const created = database.createContent(user.id, { ...content(), bookId: null })
+    const detail = { ...content(), id: created.id }
+    const [result] = await renderPlatforms({ content: detail, platforms: ['bilibili'], options: { includeTags: true }, authorName: 'UP', baseUrl: 'http://localhost' })
+    const render = database.createRender(user.id, { contentId: detail.id, contentTitle: detail.title, platforms: ['bilibili'], options: {}, results: [result] })
+    const driver = new FakeBilibiliDriver()
+    const service = new BilibiliService(database, config, driver)
+    const login = await service.beginLogin(user.id)
+    await service.loginStatus(user.id, login.id)
+    driver.nextArticle = { status: 'uncertain', remoteId: null, url: null, message: '已点击发布，但没有捕获到明确成功信号' }
+    const publication = await service.publish(user.id, { renderId: render.id, type: 'article', mode: 'publish' })
+    const settled = await waitFor(database, user.id, publication.id)
+    expect(settled.status).toBe('uncertain')
+
+    await expect(service.reconcile(user.id, { manual: true })).resolves.toMatchObject({ checked: 1, published: 1, remaining: 0 })
+    expect(database.getBilibiliPublication(user.id, publication.id)).toMatchObject({ status: 'draft', remoteId: '123', message: '已自动核实：图文仍在草稿箱' })
+    expect(driver.articleCalls).toHaveLength(1)
     service.close()
   })
 })

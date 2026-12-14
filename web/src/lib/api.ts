@@ -103,6 +103,7 @@ import type {
   ZhihuLogin,
   ZhihuPublication,
   ZhihuReconcileResult,
+  PublicationReconcileResult,
   ZhihuColumn,
   ZhihuPublishInput,
   ZhihuResolveInput,
@@ -441,6 +442,7 @@ export const api = {
   },
 
   wechat: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/wechat/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     account: (options?: { refresh?: boolean }) => request<{ account: WechatAccount }>(`/api/wechat/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: WechatLogin }>('/api/wechat/login', { method: 'POST' }),
     pendingLogin: () => request<{ login: WechatLogin | null }>('/api/wechat/login', { cache: 'no-store' }),
@@ -453,6 +455,7 @@ export const api = {
   },
 
   wechatpic: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/wechatpic/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     account: (options?: { refresh?: boolean }) => request<{ account: WechatpicAccount }>(`/api/wechatpic/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     connect: (input: WechatpicConnectInput) => request<{ account: WechatpicAccount }>('/api/wechatpic/connect', { method: 'POST', body: JSON.stringify(input) }),
     disconnect: () => request<{ ok: true }>('/api/wechatpic/account', { method: 'DELETE' }),
@@ -475,6 +478,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/zhihu/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   toutiao: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/toutiao/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: ToutiaoResolveInput) => request<{ publication: ToutiaoPublication }>(`/api/toutiao/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: ToutiaoAccount }>(`/api/toutiao/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: ToutiaoLogin }>('/api/toutiao/login', { method: 'POST' }),
@@ -485,6 +489,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/toutiao/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   baijiahao: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/baijiahao/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: BaijiahaoResolveInput) => request<{ publication: BaijiahaoPublication }>(`/api/baijiahao/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: BaijiahaoAccount }>(`/api/baijiahao/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: BaijiahaoLogin }>('/api/baijiahao/login', { method: 'POST' }),
@@ -495,6 +500,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/baijiahao/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   douban: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/douban/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: DoubanResolveInput) => request<{ publication: DoubanPublication }>(`/api/douban/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: DoubanAccount }>(`/api/douban/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: DoubanLogin }>('/api/douban/login', { method: 'POST' }),
@@ -505,6 +511,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/douban/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   juejin: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/juejin/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: JuejinResolveInput) => request<{ publication: JuejinPublication }>(`/api/juejin/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: JuejinAccount }>(`/api/juejin/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: JuejinLogin }>('/api/juejin/login', { method: 'POST' }),
@@ -515,6 +522,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/juejin/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   csdn: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/csdn/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: CsdnResolveInput) => request<{ publication: CsdnPublication }>(`/api/csdn/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: CsdnAccount }>(`/api/csdn/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: CsdnLogin }>('/api/csdn/login', { method: 'POST' }),
@@ -525,6 +533,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/csdn/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   jianshu: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/jianshu/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: JianshuResolveInput) => request<{ publication: JianshuPublication }>(`/api/jianshu/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: JianshuAccount }>(`/api/jianshu/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     connect: (input: JianshuConnectInput) => request<{ account: JianshuAccount }>('/api/jianshu/connect', { method: 'POST', body: JSON.stringify(input) }),
@@ -536,6 +545,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/jianshu/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   bilibili: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/bilibili/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     account: (options?: { refresh?: boolean }) => request<{ account: BilibiliAccount }>(`/api/bilibili/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: BilibiliLogin }>('/api/bilibili/login', { method: 'POST' }),
     loginStatus: (id: string) => request<{ login: BilibiliLogin }>(`/api/bilibili/login/${encodeURIComponent(id)}`, { cache: 'no-store' }),
@@ -549,6 +559,7 @@ export const api = {
   },
 
   v2ex: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/v2ex/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: V2exResolveInput) => request<{ publication: V2exPublication }>(`/api/v2ex/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: V2exAccount }>(`/api/v2ex/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     connect: (input: V2exConnectInput) => request<{ account: V2exAccount }>('/api/v2ex/connect', { method: 'POST', body: JSON.stringify(input) }),
@@ -559,6 +570,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/v2ex/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   weibo: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/weibo/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: WeiboResolveInput) => request<{ publication: WeiboPublication }>(`/api/weibo/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: WeiboAccount }>(`/api/weibo/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: WeiboLogin }>('/api/weibo/login', { method: 'POST' }),
@@ -579,6 +591,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/xiaohongshu/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   douyin: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/douyin/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: DouyinResolveInput) => request<{ publication: DouyinPublication }>(`/api/douyin/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: DouyinAccount }>(`/api/douyin/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: DouyinLogin }>('/api/douyin/login', { method: 'POST' }),
@@ -589,6 +602,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/douyin/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   sspai: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/sspai/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: SspaiResolveInput) => request<{ publication: SspaiPublication }>(`/api/sspai/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: SspaiAccount }>(`/api/sspai/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     startLogin: () => request<{ login: SspaiLogin }>('/api/sspai/login', { method: 'POST' }),
@@ -599,6 +613,7 @@ export const api = {
     deletePublication: (id: string) => request<PublicationDeletion>(`/api/sspai/publications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   blog: {
+    reconcile: () => request<{ result: PublicationReconcileResult }>('/api/blog/publications/reconcile', { method: 'POST', body: JSON.stringify({}) }),
     resolve: (id: string, input: BlogResolveInput) => request<{ publication: BlogPublication }>(`/api/blog/publications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
     account: (options?: { refresh?: boolean }) => request<{ account: BlogAccount }>(`/api/blog/account${options?.refresh ? '?refresh=1' : ''}`, { cache: 'no-store' }),
     connect: (input: BlogConnectInput) => request<{ account: BlogAccount }>('/api/blog/connect', { method: 'POST', body: JSON.stringify(input) }),

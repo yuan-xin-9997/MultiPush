@@ -3,6 +3,7 @@ import { contentHtmlHash, jsonHasContent } from './tiptap-html'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { publicationTable, type VerifiablePublication, type VerificationPlatform } from './publication-verification'
 import type {
   Book,
   ContentDetail,
@@ -2939,6 +2940,37 @@ export class Database {
   getZhihuPublication(userId: string, id: string): ZhihuPublication | null {
     const row = this.get('SELECT * FROM zhihu_publications WHERE id = ? AND user_id = ?', [id, userId])
     return row ? this.mapZhihuPublication(row) : null
+  }
+
+  // ------------------------------------------------- publication verification
+  /** Users that currently have at least one record awaiting verification. */
+  listUncertainPublicationUsers(platform: VerificationPlatform): string[] {
+    return this.all(`SELECT DISTINCT user_id FROM ${publicationTable(platform)} WHERE status = 'uncertain'`)
+      .map(row => text(row.user_id))
+  }
+
+  listUncertainPublications(platform: VerificationPlatform, userId: string, limit = 30): VerifiablePublication[] {
+    return this.all(`SELECT id, title, remote_id, url, created_at FROM ${publicationTable(platform)}
+      WHERE user_id = ? AND status = 'uncertain' ORDER BY created_at DESC, id DESC LIMIT ?`, [userId, limit])
+      .map(row => ({
+        id: text(row.id),
+        title: text(row.title),
+        remoteId: nullableText(row.remote_id),
+        url: nullableText(row.url),
+        createdAt: text(row.created_at),
+      }))
+  }
+
+  getUncertainPublication(platform: VerificationPlatform, userId: string, id: string): VerifiablePublication | null {
+    const row = this.get(`SELECT id, title, remote_id, url, created_at FROM ${publicationTable(platform)}
+      WHERE id = ? AND user_id = ? AND status = 'uncertain'`, [id, userId])
+    return row ? {
+      id: text(row.id),
+      title: text(row.title),
+      remoteId: nullableText(row.remote_id),
+      url: nullableText(row.url),
+      createdAt: text(row.created_at),
+    } : null
   }
 
   findZhihuPublication(userId: string, key: string): ZhihuPublication | null {

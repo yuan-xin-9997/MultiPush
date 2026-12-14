@@ -9,6 +9,7 @@ import { formatDateTime } from '@/lib/utils'
 import Modal from '@/components/Modal'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import PublicationDeleteButton from './PublicationDeleteButton'
+import { useAutoVerify } from './useAutoVerify'
 import SmsLoginModal from './SmsLoginModal'
 import { useSmsLogin } from './useSmsLogin'
 
@@ -50,8 +51,19 @@ export default function ToutiaoPublishPage() {
   const [resolveError, setResolveError] = useState('')
   const article = record?.results.find(result => result.platform === 'toutiao')
   const processing = publications.some(item => item.status === 'running')
-  const busy = submitting || processing || resolveBusy
+  const busyBase = submitting || processing || resolveBusy
   const uncertain = publications.some(item => item.renderId === selectedId && item.status === 'uncertain')
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
+  const { verifying, run: verify } = useAutoVerify({
+    label: '今日头条',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: () => api.toutiao.reconcile(),
+    refresh: () => refresh(),
+    onError: setError,
+  })
+  const busy = busyBase || verifying
   const ready = account?.status === 'connected' && !!article && !busy && !recordLoading && !uncertain
 
   const refresh = useCallback(async (force = false) => {
@@ -182,7 +194,7 @@ export default function ToutiaoPublishPage() {
         <p className="publish-form-hint" role="status">{account?.status !== 'connected' ? '请先扫码连接今日头条。' : busy ? '任务正在处理，请在下方查看进度。' : '发布后内容会公开显示在今日头条。'}</p>
       </> : null}
     </section><aside className="publish-panel publish-preview-panel"><div className="publish-section-head"><h2>今日头条预览</h2><p>以今日头条实际展示和审核结果为准。</p></div>{article ? <div className="toutiao-publish-preview"><h3>{article.title}</h3><iframe title="今日头条预览" srcDoc={article.html} sandbox="" /></div> : <div className="publish-empty"><p>选择内容后预览今日头条文章</p></div>}</aside></div>
-    <section className="publish-panel publish-history"><div className="publish-section-head"><h2>今日头条发布记录</h2><p>发布结果会在这里更新，结果待核实时请先到今日头条创作中心核对。</p></div>{!publications.length ? <div className="publish-empty"><p>还没有今日头条发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{labels[item.status]}</span></div><small>发布 · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">查看文章<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}{item.status === 'draft' || item.status === 'failed' ? <PublicationDeleteButton publication={item} remove={api.toutiao.deletePublication} onDeleted={() => setPublications(current => current.filter(entry => entry.id !== item.id))} platformName="今日头条" remote={false} disabled={busy} /> : null}</article>)}</div>}</section>
+    <section className="publish-panel publish-history"><div className="publish-section-head"><div><h2>今日头条发布记录</h2><p>发布结果会在这里更新，结果待核实时请先到今日头条创作中心核对。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}</div>{!publications.length ? <div className="publish-empty"><p>还没有今日头条发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{labels[item.status]}</span></div><small>发布 · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">查看文章<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}{item.status === 'draft' || item.status === 'failed' ? <PublicationDeleteButton publication={item} remove={api.toutiao.deletePublication} onDeleted={() => setPublications(current => current.filter(entry => entry.id !== item.id))} platformName="今日头条" remote={false} disabled={busy} /> : null}</article>)}</div>}</section>
     <p className="publish-bottom-note"><ShieldCheck size={14} />使用今日头条官方二维码或手机验证码登录，无需提供今日头条密码。遇到安全验证时系统会停止操作并保留记录。</p>
     <SmsLoginModal
       open={smsLogin.open}

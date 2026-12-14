@@ -9,6 +9,7 @@ import { formatDateTime } from '@/lib/utils'
 import Modal from '@/components/Modal'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import PublicationDeleteButton from './PublicationDeleteButton'
+import { useAutoVerify } from './useAutoVerify'
 
 const labels: Record<JianshuPublication['status'], string> = { running: '处理中', draft: '草稿', published: '已发布', failed: '失败', uncertain: '结果待核实' }
 const safeUrl = (value: string | null) => !!value && /^https:\/\/www\.jianshu\.com\/(?:p\/[A-Za-z0-9_-]+|writer(?:[#/]|$))/.test(value)
@@ -41,8 +42,19 @@ export default function JianshuPublishPage() {
   const [resolveError, setResolveError] = useState('')
   const article = record?.results.find(result => result.platform === 'jianshu')
   const processing = publications.some(item => item.status === 'running')
-  const busy = submitting || processing || resolveBusy
+  const busyBase = submitting || processing || resolveBusy
   const uncertain = publications.some(item => item.renderId === selectedId && item.status === 'uncertain')
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
+  const { verifying, run: verify } = useAutoVerify({
+    label: '简书',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: () => api.jianshu.reconcile(),
+    refresh: () => refresh(),
+    onError: setError,
+  })
+  const busy = busyBase || verifying
   const ready = account?.status === 'connected' && !!article && !busy && !recordLoading && !uncertain
 
   const refresh = useCallback(async (force = false) => {
@@ -177,7 +189,7 @@ export default function JianshuPublishPage() {
         <p className="publish-form-hint" role="status">{account?.status !== 'connected' ? '请先连接简书账号。' : busy ? '任务正在处理，请在下方查看进度。' : mode === 'draft' ? '草稿会保存到简书默认文集，不会公开。' : '发布后文章会公开显示在简书。'}</p>
       </> : null}
     </section><aside className="publish-panel publish-preview-panel"><div className="publish-section-head"><h2>简书预览</h2><p>以简书实际编辑器和展示效果为准。</p></div>{article ? <div className="jianshu-publish-preview"><h3>{article.title}</h3><iframe title="简书预览" srcDoc={article.html} sandbox="" /></div> : <div className="publish-empty"><p>选择内容后预览简书文章</p></div>}</aside></div>
-    <section className="publish-panel publish-history"><div className="publish-section-head"><h2>简书发布记录</h2><p>发布结果会在这里更新，结果待核实时请先到简书草稿箱核对。</p></div>{!publications.length ? <div className="publish-empty"><p>还没有简书发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{labels[item.status]}</span></div><small>{item.mode === 'draft' ? '草稿' : '发布'} · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">{item.status === 'draft' ? '打开草稿' : '查看文章'}<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}{item.status === 'draft' || item.status === 'failed' ? <PublicationDeleteButton publication={item} remove={api.jianshu.deletePublication} onDeleted={() => setPublications(current => current.filter(entry => entry.id !== item.id))} platformName="简书" remote={true} disabled={busy} /> : null}</article>)}</div>}</section>
+    <section className="publish-panel publish-history"><div className="publish-section-head"><div><h2>简书发布记录</h2><p>发布结果会在这里更新，结果待核实时请先到简书草稿箱核对。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}</div>{!publications.length ? <div className="publish-empty"><p>还没有简书发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{labels[item.status]}</span></div><small>{item.mode === 'draft' ? '草稿' : '发布'} · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">{item.status === 'draft' ? '打开草稿' : '查看文章'}<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}{item.status === 'draft' || item.status === 'failed' ? <PublicationDeleteButton publication={item} remove={api.jianshu.deletePublication} onDeleted={() => setPublications(current => current.filter(entry => entry.id !== item.id))} platformName="简书" remote={true} disabled={busy} /> : null}</article>)}</div>}</section>
     <p className="publish-bottom-note"><ShieldCheck size={14} />简书使用官方微信扫码或浏览器 Cookie 连接，不保存密码；失效后可随时断开并重新连接。</p>
     <Modal open={loginOpen} onClose={() => setLoginOpen(false)} title="扫码连接简书" subtitle="使用微信扫描官方二维码，并在手机上确认登录" size="compact">
       <div className="publish-login" aria-live="polite">

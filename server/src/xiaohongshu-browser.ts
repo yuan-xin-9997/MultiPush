@@ -15,7 +15,7 @@ export interface XhsLoginAttempt {
 export interface XhsDriver {
   beginLogin(): Promise<XhsLoginAttempt>
   checkSession(state: PublisherStorageState): Promise<{ state: PublisherStorageState; identity: XhsIdentity }>
-  checkPublication(state: PublisherStorageState, remoteId: string, title: string): Promise<{ state: PublisherStorageState; status: 'unknown'; url: null; message: string }>
+  checkPublication(state: PublisherStorageState, remoteId: string | null, title: string): Promise<{ state: PublisherStorageState; status: 'published' | 'unknown'; url: string | null; message: string }>
   publish(state: PublisherStorageState, article: XhsArticle, progress: (value: Partial<Pick<XhsPublication, 'message' | 'remoteId' | 'url'>>) => void): Promise<{ state: PublisherStorageState; status: 'published'; remoteId: string | null; url: string | null; message: string }>
   close(): Promise<void>
 }
@@ -198,9 +198,30 @@ export class PlaywrightXhsDriver implements XhsDriver {
       throw new ApiError(502, 'xiaohongshu_check_failed', '小红书连接检查未完成，请检查网络后重试')
     } finally { await context.close().catch(() => {}) }
   }
-  async checkPublication(state: PublisherStorageState, _remoteId: string, _title: string) {
-    // shortcut: no reliable public query for creator publish results; require manual verification.
-    return { state, status: 'unknown' as const, url: null, message: '请在小红书创作中心核实笔记，再选择已发布或未发布' }
+  async checkPublication(state: PublisherStorageState, remoteId: string | null, title: string) {
+    const context = await this.context(state)
+    try {
+      const page = await context.newPage()
+      await page.goto('https://creator.xiaohongshu.com/new/note-manager', { waitUntil: 'domcontentloaded', timeout: 60_000 })
+      await this.security(page)
+      if (new URL(page.url()).pathname.includes('login')) throw expired()
+      await page.waitForTimeout(3_000)
+      const text = await page.locator('body').innerText().catch(() => '')
+      const html = await page.content().catch(() => '')
+      const matched = (remoteId && (text.includes(remoteId) || html.includes(remoteId))) || text.includes(title.trim())
+      if (matched) {
+        return {
+          state: await context.storageState(),
+          status: 'published' as const,
+          url: remoteId ? `https://www.xiaohongshu.com/explore/${remoteId}` : null,
+          message: '已在小红书笔记管理中找到该笔记',
+        }
+      }
+      return { state: await context.storageState(), status: 'unknown' as const, url: null, message: '小红书笔记管理中暂未找到该笔记，可能仍在审核；稍后会自动复查' }
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      return { state, status: 'unknown' as const, url: null, message: '小红书自动核实未完成，请稍后重试或到创作中心确认' }
+    } finally { await context.close().catch(() => {}) }
   }
   async publish(state: PublisherStorageState, article: XhsArticle, progress: (value: Partial<Pick<XhsPublication, 'message'>>) => void) {
     const context = await this.context(state)

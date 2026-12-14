@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { prepareXhsCaption } from '../../shared/render-workbench'
-import type { PublicationDeletion, XhsAccount, XhsLogin, XhsPublishInput, XhsPublication, XhsResolveInput } from '../../shared/types'
+import type { PublicationDeletion, PublicationReconcileResult, XhsAccount, XhsLogin, XhsPublishInput, XhsPublication, XhsResolveInput } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -10,6 +10,7 @@ import { UPLOAD_FILENAME_PATTERN } from './upload'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, type PublisherStorageState } from './publisher-session'
 import { publisherImage, type PublisherImage } from './publisher-image'
 import type { XhsArticle, XhsDriver, XhsIdentity, XhsLoginAttempt } from './xiaohongshu-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const TTL = 5 * 60_000
 const now = () => new Date().toISOString()
@@ -21,10 +22,47 @@ export class XhsService {
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
   private readonly checks = new Map<string, Promise<XhsAccount>>()
+  private readonly verifier: PublicationVerifier
   private closed = false
 
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: XhsDriver) {
     this.key = loadPublisherKey(config.dataDir, 'xiaohongshu')
+    this.verifier = new PublicationVerifier({
+      platform: 'xiaohongshu',
+      label: '小红书',
+      users: () => database.listUncertainPublicationUsers('xiaohongshu'),
+      hasAccount: userId => database.getXhsAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('xiaohongshu', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('xiaohongshu', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveXhsPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateXhsPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    const state = this.state(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getXhsPublication(userId, record.id)
+      if (!current) continue
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId, current.title)
+        results.push({ status: result.status, url: result.url, remoteId: current.remoteId, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试' })
+      }
+    }
+    return results
   }
 
   private idle(userId: string): void {
@@ -261,11 +299,13 @@ export class XhsService {
       this.expire(userId, error)
       const uncertain = !(error instanceof ApiError) || error.code === 'xiaohongshu_result_uncertain'
       this.database.updateXhsPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '操作中断，请先核对小红书后台，避免重复发布' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     const pending = [...this.logins.values()].flatMap(entry => [entry.preparing, entry.polling].filter(value => value !== undefined))
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt?.close().catch(() => {}) }
     this.logins.clear()

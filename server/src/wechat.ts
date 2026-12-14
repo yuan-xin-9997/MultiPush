@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { load } from 'cheerio'
-import type { PublicationDeletion, WechatAccount, WechatLogin, WechatPublication, WechatPublishInput } from '../../shared/types'
+import type { PublicationDeletion, PublicationReconcileResult, WechatAccount, WechatLogin, WechatPublication, WechatPublishInput } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -12,6 +12,7 @@ import { downloadWechatImage } from './wechat-image'
 import { normalizeWechatCaptions, normalizeWechatLists } from './renderers/wechat'
 import { normalizeFigureCaptions } from './renderers/figure-captions'
 import type { WechatBrowserDriver, WechatLoginAttempt, WechatStorageState } from './wechat-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 import { loadPublisherKey, encryptPublisherSession, decryptPublisherSession } from './publisher-session'
 
 const LOGIN_TTL = 5 * 60_000
@@ -44,11 +45,58 @@ export class WechatService {
   private readonly checks = new Map<string, Promise<WechatAccount>>()
   private readonly actions: PlatformActionGuard
   private readonly qrCodes = new Map<string, string>()
+  private readonly verifier: PublicationVerifier
   private closed = false
 
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: WechatBrowserDriver) {
     this.key = loadWechatKey(config.dataDir)
     this.actions = new PlatformActionGuard(database, 'wechat')
+    this.verifier = new PublicationVerifier({
+      platform: 'wechat',
+      label: '微信公众号',
+      users: () => database.listUncertainPublicationUsers('wechat'),
+      hasAccount: userId => database.getWechatAccount(userId)?.status === 'connected',
+      busy: userId => this.activeUsers.has(userId) || this.startingLogins.has(userId),
+      list: (userId, ids) => (ids?.length
+        ? ids.map(id => database.getUncertainPublication('wechat', userId, id))
+        : database.listUncertainPublications('wechat', userId, 10)
+      ).filter((item): item is VerifiablePublication => !!item && item.remoteId !== null),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => {
+        if (!database.getWechatPublication(userId, record.id)) return false
+        database.updateWechatPublication(userId, record.id, { status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId })
+        return true
+      },
+      note: (userId, record, message) => { database.updateWechatPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    const state = this.readState(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getWechatPublication(userId, record.id)
+      if (!current?.remoteId || current.mode !== 'publish') {
+        results.push({ status: 'unknown', url: null, message: '这条记录没有可核对的发表编号，请到公众号后台确认后手动处理' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId)
+        this.saveState(userId, result.state)
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'wechat_session_expired') {
+          const account = this.database.getWechatAccount(userId)
+          if (account) this.database.saveWechatAccount(userId, { ...account, status: 'expired', checkedAt: now() })
+        }
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试' })
+      }
+    }
+    return results
   }
 
   private assertIdle(userId: string): void {
@@ -356,6 +404,7 @@ export class WechatService {
       })
       this.saveState(userId, result.state)
       this.database.updateWechatPublication(userId, id, { status: result.status, message: result.message, url: result.url, remoteId: result.remoteId })
+      if (result.status === 'uncertain') this.verifier.schedule(userId, id)
     } catch (error) {
       const account = this.database.getWechatAccount(userId)
       if (error instanceof ApiError && error.code === 'wechat_session_expired' && account) this.database.saveWechatAccount(userId, { ...account, status: 'expired', checkedAt: now() })
@@ -364,11 +413,13 @@ export class WechatService {
         status: knownRejection ? 'failed' : 'uncertain',
         message: error instanceof ApiError ? error.message : '公众号操作中断，结果未确认。请到微信后台核实草稿与发表记录，避免重复发表。',
       })
+      if (!knownRejection) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); this.stopTicker(entry); await entry.attempt.close().catch(() => {}) }
     this.logins.clear()
     await this.driver.close()

@@ -33,6 +33,8 @@ export interface BilibiliDriver {
   beginLogin(): Promise<BilibiliLoginAttempt>
   checkSession(state: PublisherStorageState): Promise<{ state: PublisherStorageState; identity: BilibiliIdentity }>
   publishArticle(state: PublisherStorageState, article: BilibiliArticleInput, mode: 'draft' | 'publish', progress: (message: string) => void): Promise<{ state: PublisherStorageState; result: BilibiliArticleResult }>
+  /** Read-only: confirm an interrupted 图文 submission is still a draft. */
+  checkArticle(state: PublisherStorageState, remoteId: string | null, title: string): Promise<{ status: 'draft' | 'unknown'; remoteId: string | null; message: string }>
   close(): Promise<void>
 }
 
@@ -519,6 +521,24 @@ export class PlaywrightBilibiliDriver implements BilibiliDriver {
     } catch (error) {
       if (error instanceof ApiError) throw error
       throw new Error(`B 站图文发布失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      await this.releaseContext(context)
+    }
+  }
+
+  async checkArticle(state: PublisherStorageState, remoteId: string | null, title: string): Promise<{ status: 'draft' | 'unknown'; remoteId: string | null; message: string }> {
+    const context = await this.sessionContext(state)
+    try {
+      const listResponse = await context.request.get(`${DRAFT_LIST}?pn=1&ps=20`, { timeout: 15_000 })
+      const listBody = object(await listResponse.json())
+      const artlist = object(listBody.artlist ?? object(listBody.data).artlist)
+      const drafts = Array.isArray(artlist.drafts) ? artlist.drafts.map(object) : []
+      const matched = drafts.find((draft) => (remoteId && String(draft.id) === remoteId) || (typeof draft.title === 'string' && draft.title.trim() === title.trim()))
+      if (matched) {
+        const id = typeof matched.id === 'number' ? String(matched.id) : remoteId
+        return { status: 'draft', remoteId: id, message: '图文仍在 B 站图文草稿箱，尚未发布' }
+      }
+      return { status: 'unknown', remoteId, message: 'B 站最近的图文草稿中没有找到这篇内容，可能已发布或仍在审核；请到创作中心确认' }
     } finally {
       await this.releaseContext(context)
     }

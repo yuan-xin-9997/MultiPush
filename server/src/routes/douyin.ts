@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { currentUser } from '../auth'
 import { asyncHandler } from '../errors'
 import { parseInput } from '../validation'
+import { reconcileSchema } from './publication-reconcile'
 import type { DouyinService } from '../douyin'
 
 const schema = z.object({ renderId: z.uuid(), mode: z.enum(['draft', 'publish']), imageMediaIds: z.array(z.uuid()).min(1).max(35).optional(), videoMediaId: z.uuid().optional() }).strict()
@@ -16,6 +17,10 @@ export function createDouyinRouter(service: DouyinService): Router {
   router.post('/login', asyncHandler(async (req, res) => { res.status(202).json({ login: await service.startLogin(currentUser(req).id) }) }))
   router.get('/login/:id', asyncHandler(async (req, res) => { res.json({ login: await service.pollLogin(currentUser(req).id, req.params.id) }) }))
   router.get('/publications', asyncHandler((req, res) => { res.json({ publications: service.list(currentUser(req).id) }) }))
+  router.post('/publications/reconcile', asyncHandler(async (req, res) => {
+    const body = parseInput(reconcileSchema, req.body)
+    res.json({ result: await service.reconcile(currentUser(req).id, { manual: true, ids: body.ids }) })
+  }))
   router.get('/publications/:id', asyncHandler((req, res) => { res.json({ publication: service.get(currentUser(req).id, req.params.id) }) }))
   router.delete('/publications/:id', asyncHandler(async (req, res) => { res.json(await service.remove(currentUser(req).id, req.params.id)) }))
   router.post('/publications/:id/resolve', asyncHandler(async (req, res) => {

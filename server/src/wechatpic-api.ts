@@ -35,6 +35,8 @@ export interface StickerDraft {
 export interface WechatStickerDriver {
   checkSession(credentials: WechatStickerCredentials): Promise<{ identity: WechatStickerIdentity }>
   publish(credentials: WechatStickerCredentials, draft: StickerDraft, progress: (value: Partial<Pick<WechatpicPublication, 'message' | 'remoteId'>>) => void): Promise<{ status: 'draft'; remoteId: string; message: string }>
+  /** Read-only lookup so a draft whose creation was interrupted can be confirmed. */
+  checkPublication(credentials: WechatStickerCredentials, remoteId: string | null, title: string): Promise<{ status: 'draft' | 'missing' | 'unknown'; remoteId: string | null; message: string }>
   deleteDraft(credentials: WechatStickerCredentials, remoteId: string): Promise<{ message: string; remoteDeleted: boolean }>
 }
 
@@ -223,6 +225,32 @@ export class WechatStickerApiClient {
     return code === 40007 ? 'missing' : 'deleted'
   }
 
+  /** Find a sticker draft by media_id, or by title in the most recent drafts. */
+  async findDraft(credentials: WechatStickerCredentials, mediaId: string | null, title: string): Promise<{ status: 'draft' | 'missing' | 'unknown'; mediaId: string | null; imageCount: number | null }> {
+    if (mediaId) {
+      const draft = await this.getDraft(credentials, mediaId)
+      return draft?.found ? { status: 'draft', mediaId, imageCount: draft.imageCount } : { status: 'missing', mediaId, imageCount: null }
+    }
+    const token = await this.accessToken(credentials)
+    const payload = await requestJson(`${API}/draft/batchget?access_token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offset: 0, count: 20, no_content: 0 }),
+    }, 'wechatpic_unreachable')
+    if (errcode(payload)) throw toApiError(payload, 'wechatpic_verify_failed', '读取贴图草稿列表失败')
+    const items = Array.isArray(payload.item) ? payload.item.map(object) : []
+    for (const item of items) {
+      const content = object(item.content)
+      const news = Array.isArray(content.news_item) ? content.news_item.map(object) : []
+      const first = news[0] ?? {}
+      if (typeof first.title === 'string' && first.title.trim() === title.trim()) {
+        const imageList = Array.isArray(object(first.image_info).image_list) ? object(first.image_info).image_list as unknown[] : null
+        return { status: 'draft', mediaId: typeof item.media_id === 'string' ? item.media_id : null, imageCount: imageList?.length ?? null }
+      }
+    }
+    return { status: 'unknown', mediaId: null, imageCount: null }
+  }
+
   async accountBasicInfo(credentials: WechatStickerCredentials): Promise<{ nickname: string } | null> {
     let payload: Json
     try {
@@ -271,5 +299,12 @@ export class WechatStickerApiDriver implements WechatStickerDriver {
   async deleteDraft(credentials: WechatStickerCredentials, remoteId: string) {
     const result = await this.client.deleteDraft(credentials, remoteId)
     return { message: result === 'missing' ? '草稿已不存在（可能已发表或已删除），已清理本地发布记录' : '已删除公众号贴图草稿', remoteDeleted: result === 'deleted' }
+  }
+
+  async checkPublication(credentials: WechatStickerCredentials, remoteId: string | null, title: string) {
+    const draft = await this.client.findDraft(credentials, remoteId, title)
+    if (draft.status === 'draft') return { status: 'draft' as const, remoteId: draft.mediaId, message: `贴图草稿仍在公众号草稿箱${draft.imageCount ? `（${draft.imageCount} 张图片）` : ''}` }
+    if (draft.status === 'missing') return { status: 'missing' as const, remoteId, message: '草稿已不在公众号草稿箱，可能已删除或已发表；请到公众号后台确认' }
+    return { status: 'unknown' as const, remoteId, message: '最近的公众号草稿中没有找到这篇贴图，可能仍在处理中；稍后会自动复查' }
   }
 }

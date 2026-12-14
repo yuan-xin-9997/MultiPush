@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { V2EX_COMMON_NODES, type V2exAccount, type V2exConnectInput, type V2exNode, type V2exPublication, type V2exPublishInput, type V2exResolveInput } from '../../shared/types'
+import { V2EX_COMMON_NODES, type PublicationReconcileResult, type V2exAccount, type V2exConnectInput, type V2exNode, type V2exPublication, type V2exPublishInput, type V2exResolveInput } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
 import { PlatformActionGuard } from './platform-actions'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, type PublisherStorageState } from './publisher-session'
 import type { V2exArticle, V2exDriver, V2exIdentity } from './v2ex-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const now = () => new Date().toISOString()
 
@@ -23,12 +24,55 @@ export class V2exService {
   private readonly key: Buffer
   private readonly active = new Set<string>()
   private readonly checks = new Map<string, Promise<V2exAccount>>()
+  private readonly verifier: PublicationVerifier
   private readonly actions: PlatformActionGuard
   private closed = false
 
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: V2exDriver) {
     this.key = loadPublisherKey(config.dataDir, 'v2ex')
     this.actions = new PlatformActionGuard(database, 'v2ex')
+    this.verifier = new PublicationVerifier({
+      platform: 'v2ex',
+      label: 'V2EX',
+      users: () => database.listUncertainPublicationUsers('v2ex'),
+      hasAccount: userId => database.getV2exAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('v2ex', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('v2ex', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveV2exPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateV2exPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    let state = this.state(userId)
+    const account = this.database.getV2exAccount(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getV2exPublication(userId, record.id)
+      if (!current?.url) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的帖子地址，请到 V2EX 核实后选择人工核实结果' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.url, current.title)
+        state = result.state
+        if (account) this.save(userId, result.state, { accountId: account.accountId, name: account.name || 'V2EX 用户' })
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
   }
 
   private idle(userId: string): void {
@@ -199,10 +243,12 @@ export class V2exService {
         this.expire(userId, error)
         const code = error instanceof ApiError ? error.code : ''
         const uncertain = code === 'v2ex_result_uncertain'
-        return this.database.updateV2exPublication(userId, publication.id, {
+        const updated = this.database.updateV2exPublication(userId, publication.id, {
           status: uncertain ? 'uncertain' : 'failed',
           message: error instanceof ApiError ? error.message : 'V2EX 操作中断，结果未确认，请先到 V2EX 核实，避免重复发布',
         }) ?? this.get(userId, publication.id)
+        if (uncertain) this.verifier.schedule(userId, publication.id)
+        return updated
       }
     } catch (error) {
       this.expire(userId, error)
@@ -279,6 +325,7 @@ export class V2exService {
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     for (const check of this.checks.values()) await check.catch(() => {})
     await this.driver.close()
   }

@@ -4,10 +4,11 @@ import type { DouyinAccount, DouyinLogin, DouyinPublication, MediaAsset, RenderL
 import { api } from '@/lib/api'
 import { getErrorMessage } from '@/lib/errors'
 import { formatDateTime } from '@/lib/utils'
-import { Smartphone } from 'lucide-react'
+import { RefreshCw, Smartphone } from 'lucide-react'
 import Modal from '@/components/Modal'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import SmsLoginModal from './SmsLoginModal'
+import { useAutoVerify } from './useAutoVerify'
 import { useSmsLogin } from './useSmsLogin'
 
 const labels: Record<DouyinPublication['status'], string> = { running: '处理中', draft: '草稿', published: '已提交审核', failed: '失败', uncertain: '结果待核实' }
@@ -29,9 +30,7 @@ export default function DouyinPublishPage() {
   const [deleteBusy, setDeleteBusy] = useState(false)
   const article = record?.results.find(item => item.platform === 'douyin')
   const running = publications.some(item => item.status === 'running')
-  const locked = busy || running
-  const uncertain = publications.some(item => item.status === 'uncertain')
-  const ready = account?.status === 'connected' && !!article && !!media.length && !locked && !uncertain
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
   const smsLogin = useSmsLogin({
     platform: 'douyin',
     onConnected: (login) => {
@@ -47,6 +46,18 @@ export default function DouyinPublishPage() {
     } catch (cause) { setError(getErrorMessage(cause)) }
   }
   useEffect(() => { void refresh() }, [])
+  const { verifying, run: verify } = useAutoVerify({
+    label: '抖音',
+    enabled: account?.status === 'connected',
+    uncertain: uncertainTotal,
+    processing: running,
+    reconcile: () => api.douyin.reconcile(),
+    refresh: () => refresh(),
+    onError: setError,
+  })
+  const locked = busy || running || verifying
+  const uncertain = publications.some(item => item.status === 'uncertain')
+  const ready = account?.status === 'connected' && !!article && !!media.length && !locked && !uncertain
   useEffect(() => {
     let cancelled = false
     setRecord(null); setMedia([])
@@ -134,7 +145,7 @@ export default function DouyinPublishPage() {
       <p className="publish-warning">遇到安全验证会停止；结果待核实时请先检查抖音后台，系统不会自动重发。发布后仍需平台审核。</p>
       <button className="btn btn-primary" disabled={!ready} onClick={() => setConfirm(true)}>{locked ? '正在处理…' : mode === 'draft' ? '保存到抖音草稿箱' : '发布到抖音'}</button>
     </section>
-    <section className="publish-panel"><h2>发布记录</h2>{!publications.length ? <p>暂无发布记录</p> : publications.map(item => <div key={item.id} className="publish-record"><strong>{item.title}</strong><p>{labels[item.status]} · {item.message}</p><small>{formatDateTime(item.createdAt)}</small>{(item.url && /^https:\/\/www\.douyin\.com\/video\/\d{10,30}$/.test(item.url)) || item.status === 'draft' ? <a href={item.url ?? 'https://creator.douyin.com/creator-micro/content/upload'} target="_blank" rel="noreferrer">{item.status === 'draft' ? '打开草稿箱' : '查看作品'}</a> : null}{item.status === 'uncertain' ? <div><button className="btn" disabled={locked} onClick={() => void resolve(item, true)}>已核实发布成功</button><button className="btn" disabled={locked} onClick={() => void resolve(item, false)}>已核实未发布</button></div> : null}{['failed', 'draft'].includes(item.status) ? <button className="btn" disabled={locked || deleteBusy} onClick={() => setDeleteTarget(item)}>删除记录</button> : null}</div>)}</section>
+    <section className="publish-panel"><div className="publish-section-head"><div><h2>发布记录</h2><p>结果待核实时会自动复查作品管理。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={locked} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}</div>{!publications.length ? <p>暂无发布记录</p> : publications.map(item => <div key={item.id} className="publish-record"><strong>{item.title}</strong><p>{labels[item.status]} · {item.message}</p><small>{formatDateTime(item.createdAt)}</small>{(item.url && /^https:\/\/www\.douyin\.com\/video\/\d{10,30}$/.test(item.url)) || item.status === 'draft' ? <a href={item.url ?? 'https://creator.douyin.com/creator-micro/content/upload'} target="_blank" rel="noreferrer">{item.status === 'draft' ? '打开草稿箱' : '查看作品'}</a> : null}{item.status === 'uncertain' ? <div><button className="btn" disabled={locked} onClick={() => void resolve(item, true)}>已核实发布成功</button><button className="btn" disabled={locked} onClick={() => void resolve(item, false)}>已核实未发布</button></div> : null}{['failed', 'draft'].includes(item.status) ? <button className="btn" disabled={locked || deleteBusy} onClick={() => setDeleteTarget(item)}>删除记录</button> : null}</div>)}</section>
     <SmsLoginModal
       open={smsLogin.open}
       onClose={smsLogin.close}

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { currentUser } from '../auth'
 import { asyncHandler } from '../errors'
 import { parseInput } from '../validation'
+import { reconcileSchema } from './publication-reconcile'
 import type { DoubanService } from '../douban'
 
 const publishSchema = z.object({
@@ -27,6 +28,10 @@ export function createDoubanRouter(service: DoubanService): Router {
   router.get('/publications', asyncHandler((req, res) => { res.json({ publications: service.list(currentUser(req).id) }) }))
   router.get('/publications/:id', asyncHandler((req, res) => { res.json({ publication: service.get(currentUser(req).id, req.params.id) }) }))
   router.delete('/publications/:id', asyncHandler(async (req, res) => { res.json(await service.remove(currentUser(req).id, req.params.id)) }))
+  router.post('/publications/reconcile', asyncHandler(async (req, res) => {
+    const input = parseInput(reconcileSchema, req.body ?? {})
+    res.json({ result: await service.reconcile(currentUser(req).id, { manual: true, ids: input.ids }) })
+  }))
   router.post('/publications/:id/resolve', asyncHandler(async (req, res) => {
     const input = parseInput(resolveSchema, req.body)
     res.status(input.action === 'check' ? 202 : 200).json({ publication: await service.resolve(currentUser(req).id, req.params.id, input) })

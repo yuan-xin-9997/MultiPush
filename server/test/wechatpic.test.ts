@@ -66,6 +66,7 @@ function setup() {
     checkSession: vi.fn<WechatStickerDriver['checkSession']>().mockResolvedValue({ identity }),
     publish: vi.fn<WechatStickerDriver['publish']>().mockResolvedValue({ status: 'draft' as const, remoteId: 'draft-media-1', message: '已创建公众号贴图草稿，请在公众号后台手动发表' }),
     deleteDraft: vi.fn<WechatStickerDriver['deleteDraft']>().mockResolvedValue({ message: '已删除公众号贴图草稿', remoteDeleted: true }),
+    checkPublication: vi.fn<WechatStickerDriver['checkPublication']>().mockResolvedValue({ status: 'unknown' as const, remoteId: null, message: '暂未找到草稿' }),
   }
   const service = new WechatpicService(database, config, driver)
   const key = loadPublisherKey(directory, 'wechatpic')
@@ -296,6 +297,20 @@ describe('WechatpicService', () => {
     await finish(service, alice.id, publication.id)
     expect(service.get(alice.id, publication.id).status).toBe('uncertain')
     await expect(service.publish(alice.id, { renderId: render.id }, 'http://127.0.0.1:34080')).rejects.toMatchObject({ code: 'wechatpic_result_uncertain' })
+  })
+
+  it('auto-verifies an uncertain draft without creating another one', async () => {
+    const { service, alice, driver, sticker } = setup()
+    driver.publish.mockRejectedValue(new Error('boom'))
+    const render = sticker()
+    const publication = await service.publish(alice.id, { renderId: render.id }, 'http://127.0.0.1:34080')
+    await finish(service, alice.id, publication.id)
+    expect(service.get(alice.id, publication.id).status).toBe('uncertain')
+    driver.checkPublication.mockResolvedValueOnce({ status: 'draft', remoteId: 'draft-media-1', message: '公众号草稿箱中已有这份贴图草稿' })
+
+    await expect(service.reconcile(alice.id, { manual: true })).resolves.toMatchObject({ checked: 1, published: 1, remaining: 0 })
+    expect(service.get(alice.id, publication.id)).toMatchObject({ status: 'draft', remoteId: 'draft-media-1', message: '已自动核实：公众号草稿箱中已有这份贴图草稿' })
+    expect(driver.publish).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the draft status with a warning when only verification failed', async () => {

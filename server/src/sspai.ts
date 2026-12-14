@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { load } from 'cheerio'
-import type { PublicationDeletion, SspaiAccount, SspaiLogin, SspaiPublishInput, SspaiPublication, SspaiResolveInput } from '../../shared/types'
+import type { PublicationDeletion, SspaiAccount, SspaiLogin, SspaiPublishInput, SspaiPublication, SspaiResolveInput, PublicationReconcileResult } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -12,6 +12,7 @@ import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, typ
 import { downloadPublisherImage, publisherImage, type PublisherImage } from './publisher-image'
 import { prepareSspaiContent, sspaiImageUrl } from './sspai-content'
 import { parseSspaiPublishedId, sspaiPublicationUrl, type SspaiArticle, type SspaiDriver, type SspaiIdentity, type SspaiLoginAttempt } from './sspai-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const LOGIN_TTL = 5 * 60_000
 const MAX_IMAGES = 100
@@ -25,6 +26,7 @@ export class SspaiService {
   private readonly logins = new Map<string, LoginEntry>()
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
+  private readonly verifier: PublicationVerifier
   private readonly checks = new Map<string, Promise<SspaiAccount>>()
   private readonly actions: PlatformActionGuard
   private closed = false
@@ -32,6 +34,21 @@ export class SspaiService {
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: SspaiDriver) {
     this.key = loadPublisherKey(config.dataDir, 'sspai')
     this.actions = new PlatformActionGuard(database, 'sspai')
+    this.verifier = new PublicationVerifier({
+      platform: 'sspai',
+      label: '少数派',
+      users: () => database.listUncertainPublicationUsers('sspai'),
+      hasAccount: userId => database.getSspaiAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('sspai', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('sspai', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveSspaiPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateSspaiPublication(userId, record.id, { message }) },
+    })
   }
 
   private idle(userId: string): void {
@@ -251,6 +268,33 @@ export class SspaiService {
     } finally { if (!handedOff) this.active.delete(userId) }
   }
 
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    let state = this.state(userId)
+    const account = this.database.getSspaiAccount(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getSspaiPublication(userId, record.id)
+      if (!current?.remoteId) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的文章编号，请到少数派后台核实后选择人工核实结果' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId, current.title)
+        state = result.state
+        if (account) this.save(userId, result.state, { accountId: account.accountId, name: account.name || account.accountId })
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
+  }
+
   private async recheck(userId: string, id: string, state: PublisherStorageState, current: SspaiPublication): Promise<void> {
     try {
       const result = current.remoteId
@@ -329,11 +373,13 @@ export class SspaiService {
       log('publish failed', 'id=' + id, 'code=' + (code || 'unknown'))
       const uncertain = !(error instanceof ApiError) || ['sspai_result_uncertain', 'sspai_draft_missing', 'sspai_content_mismatch', 'sspai_publish_unverified'].includes(code)
       this.database.updateSspaiPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '少数派操作中断，结果未确认，请先核对少数派后台，避免重复提交' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     const pending = [...this.logins.values()].flatMap(entry => [entry.preparing, entry.polling].filter(value => value !== undefined))
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt?.close().catch(() => {}) }
     this.logins.clear()

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { load } from 'cheerio'
-import type { JianshuAccount, JianshuConnectInput, JianshuLogin, JianshuPublication, JianshuPublishInput, JianshuResolveInput, PublicationDeletion } from '../../shared/types'
+import type { JianshuAccount, JianshuConnectInput, JianshuLogin, JianshuPublication, JianshuPublishInput, JianshuResolveInput, PublicationDeletion, PublicationReconcileResult } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -8,6 +8,7 @@ import { PlatformActionGuard } from './platform-actions'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, type PublisherStorageState } from './publisher-session'
 import { downloadPublisherImage } from './publisher-image'
 import type { JianshuArticle, JianshuDriver, JianshuIdentity, JianshuLoginAttempt } from './jianshu-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const now = () => new Date().toISOString()
 const LOGIN_TTL = 5 * 60_000
@@ -45,6 +46,7 @@ export class JianshuService {
   private readonly key: Buffer
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
+  private readonly verifier: PublicationVerifier
   private readonly checks = new Map<string, Promise<JianshuAccount>>()
   private readonly logins = new Map<string, LoginEntry>()
   private readonly actions: PlatformActionGuard
@@ -53,6 +55,21 @@ export class JianshuService {
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: JianshuDriver) {
     this.key = loadPublisherKey(config.dataDir, 'jianshu')
     this.actions = new PlatformActionGuard(database, 'jianshu')
+    this.verifier = new PublicationVerifier({
+      platform: 'jianshu',
+      label: '简书',
+      users: () => database.listUncertainPublicationUsers('jianshu'),
+      hasAccount: userId => database.getJianshuAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('jianshu', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('jianshu', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveJianshuPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateJianshuPublication(userId, record.id, { message }) },
+    })
   }
 
   private idle(userId: string): void {
@@ -276,6 +293,33 @@ export class JianshuService {
     } finally { if (!handedOff) this.active.delete(userId) }
   }
 
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    let state = this.state(userId)
+    const account = this.database.getJianshuAccount(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getJianshuPublication(userId, record.id)
+      if (!current?.remoteId) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的文章编号，请到简书后台核实后选择人工核实结果' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId, current.title, slugFromUrl(current.url))
+        state = result.state
+        if (account) this.save(userId, result.state, { accountId: account.accountId, name: account.name || account.accountId })
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
+  }
+
   private async recheck(userId: string, id: string, state: PublisherStorageState, current: JianshuPublication): Promise<void> {
     try {
       const slug = slugFromUrl(current.url)
@@ -332,11 +376,13 @@ export class JianshuService {
       const code = error instanceof ApiError ? error.code : ''
       const uncertain = !(error instanceof ApiError) || ['jianshu_result_uncertain'].includes(code)
       this.database.updateJianshuPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '简书操作中断，结果未确认，请先核对简书草稿箱和文章列表，避免重复发布' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     for (const [id, entry] of this.logins) {
       clearTimeout(entry.timer)
       this.logins.delete(id)

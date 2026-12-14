@@ -20,6 +20,7 @@ import { copyText, formatDateTime } from '@/lib/utils'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import Modal from '@/components/Modal'
 import PublicationDeleteButton from './PublicationDeleteButton'
+import { useAutoVerify } from './useAutoVerify'
 
 const labels: Record<V2exPublication['status'], string> = {
   running: '处理中',
@@ -68,8 +69,19 @@ export default function V2exPublishPage() {
 
   const article = record?.results.find(result => result.platform === 'v2ex')
   const processing = publications.some(item => item.status === 'running')
-  const busy = submitting || processing || resolveBusy
+  const busyBase = submitting || processing || resolveBusy
   const uncertain = publications.some(item => item.renderId === selectedId && item.status === 'uncertain')
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
+  const { verifying, run: verify } = useAutoVerify({
+    label: 'V2EX',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: () => api.v2ex.reconcile(),
+    refresh: () => refresh(),
+    onError: setError,
+  })
+  const busy = busyBase || verifying
   const ready = account?.status === 'connected' && !!article && !!nodeName.trim() && !busy && !recordLoading && !uncertain
 
   const refresh = useCallback(async (force = false) => {
@@ -320,7 +332,7 @@ export default function V2exPublishPage() {
       </div>
 
       <section className="publish-panel publish-history">
-        <div className="publish-section-head"><h2>V2EX 发布记录</h2><p>V2EX 主题没有草稿；发布成功后会生成公开链接。</p></div>
+        <div className="publish-section-head"><div><h2>V2EX 发布记录</h2><p>V2EX 主题没有草稿；发布成功后会生成公开链接，结果待核实时会自动复查。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}</div>
         {!publications.length ? <div className="publish-empty"><p>还没有 V2EX 发布记录</p></div> : (
           <div className="publish-history-list">
             {publications.map(item => (

@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useAutoVerify } from './useAutoVerify'
 import type {
   BilibiliAccount,
   BilibiliLogin,
@@ -98,7 +99,7 @@ export default function BilibiliPublishPage() {
   const article = record?.results.find((result) => result.platform === 'bilibili')
   const type = article?.previewMode === 'video' ? 'video' : 'article'
   const processing = publications.some((item) => item.status === 'running' || item.status === 'reviewing')
-  const busy = submitting || processing || resolveBusy
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
   const uncertain = publications.some((item) => item.renderId === selectedId && item.status === 'uncertain')
   const selectedCover = images.find((item) => item.id === coverMediaId)
   const coverRatioWarning = type === 'video' && selectedCover?.width && selectedCover?.height
@@ -106,7 +107,6 @@ export default function BilibiliPublishPage() {
     : false
   const contentReady = !!title.trim() && (type !== 'video' || (!!videoMediaId && !!coverMediaId && !!desc.trim() && !!tags.trim()))
   const videoReady = type !== 'video' || (!!videoMediaId && !!coverMediaId)
-  const ready = account?.status === 'connected' && !!article && contentReady && videoReady && !busy && !recordLoading && !uncertain
 
   const refresh = useCallback(async (force = false) => {
     setRefreshing(true)
@@ -130,6 +130,18 @@ export default function BilibiliPublishPage() {
     if (failure?.status === 'rejected') setError(getErrorMessage(failure.reason))
     setRefreshing(false)
   }, [])
+
+  const { verifying, run: verify } = useAutoVerify({
+    label: 'B 站',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: useCallback(() => api.bilibili.reconcile(), []),
+    refresh,
+    onError: setError,
+  })
+  const busy = submitting || processing || resolveBusy || verifying
+  const ready = account?.status === 'connected' && !!article && contentReady && videoReady && !busy && !recordLoading && !uncertain
 
   useEffect(() => {
     mounted.current = true
@@ -462,7 +474,7 @@ export default function BilibiliPublishPage() {
       </div>
 
       <section className="publish-panel publish-history">
-        <div className="publish-section-head"><h2>B 站发布记录</h2><p>视频审核和图文发布结果会在这里更新。</p></div>
+        <div className="publish-section-head"><div><h2>B 站发布记录</h2><p>视频审核和图文发布结果会在这里更新，待核实时自动复查。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}</div>
         {!publications.length ? <div className="publish-empty"><p>还没有 B 站发布记录</p></div> : (
           <div className="publish-history-list">
             {publications.map((item) => (

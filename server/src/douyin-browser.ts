@@ -15,7 +15,7 @@ export interface DouyinLoginAttempt {
 export interface DouyinDriver {
   beginLogin(): Promise<DouyinLoginAttempt>
   checkSession(state: PublisherStorageState): Promise<{ state: PublisherStorageState; identity: DouyinIdentity }>
-  checkPublication(state: PublisherStorageState, remoteId: string, title: string): Promise<{ state: PublisherStorageState; status: 'unknown'; url: null; message: string }>
+  checkPublication(state: PublisherStorageState, remoteId: string | null, title: string): Promise<{ state: PublisherStorageState; status: 'published' | 'unknown'; url: string | null; message: string }>
   publish(state: PublisherStorageState, article: DouyinArticle, progress: (value: Partial<Pick<DouyinPublication, 'message' | 'remoteId' | 'url'>>) => void): Promise<{ state: PublisherStorageState; status: 'draft' | 'published'; remoteId: string | null; url: string | null; message: string }>
   close(): Promise<void>
 }
@@ -101,9 +101,29 @@ export class PlaywrightDouyinDriver implements DouyinDriver {
       return { identity, state: await context.storageState() }
     } finally { await this.releaseContext(context) }
   }
-  async checkPublication(state: PublisherStorageState, _remoteId: string, _title: string) {
-    // shortcut: without a verified query API, ask the user to verify in creator center.
-    return { state, status: 'unknown' as const, url: null, message: '请到抖音创作者中心核实作品，再选择已发布或未发布' }
+  async checkPublication(state: PublisherStorageState, remoteId: string | null, title: string) {
+    const context = await this.context(state)
+    try {
+      const page = await context.newPage()
+      await page.goto(`${HOME}creator-micro/content/manage`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+      await this.security(page)
+      if (!page.url().startsWith(`${HOME}creator-micro/`)) throw expired()
+      await page.waitForTimeout(3_000)
+      const links = await page.locator('a[href*="/video/"]').evaluateAll(nodes => nodes.map(node => ({
+        href: (node as unknown as { href: string }).href,
+        text: (node.textContent || '').trim(),
+      })))
+      const matched = links.find(link => remoteId && link.href.includes(remoteId))
+        ?? links.find(link => link.text === title.trim() || link.text.includes(title.trim()))
+      const matchedId = matched?.href.match(/\/video\/(\d{10,30})/)?.[1]
+      if (matched && (matchedId || remoteId)) {
+        return { state: await context.storageState(), status: 'published' as const, url: `https://www.douyin.com/video/${matchedId || remoteId}`, message: '已在抖音作品管理中找到该作品' }
+      }
+      return { state: await context.storageState(), status: 'unknown' as const, url: null, message: '抖音作品管理中暂未找到该作品，可能仍在审核；稍后会自动复查' }
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      return { state, status: 'unknown' as const, url: null, message: '抖音自动核实未完成，请稍后重试或到创作者中心确认' }
+    } finally { await this.releaseContext(context) }
   }
   async publish(state: PublisherStorageState, article: DouyinArticle, progress: (value: Partial<Pick<DouyinPublication, 'message'>>) => void) {
     const context = await this.context(state)

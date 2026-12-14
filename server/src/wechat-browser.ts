@@ -44,6 +44,13 @@ export interface WechatBrowserDriver {
     url: string | null
     remoteId: string
   }>
+  /** Read-only: look the article up in the account's own publish history. */
+  checkPublication(state: WechatStorageState, remoteId: string): Promise<{
+    state: WechatStorageState
+    status: 'published' | 'unknown'
+    message: string
+    url: string | null
+  }>
   deleteDraft(state: WechatStorageState, remoteId: string): Promise<{ state: WechatStorageState; message: string }>
   close(): Promise<void>
 }
@@ -587,6 +594,26 @@ export class PlaywrightWechatDriver implements WechatBrowserDriver {
       if (failure instanceof ApiError) throw failure
       return { state: await snapshot(), status: 'uncertain' as const, message: failure.message, url: null, remoteId }
     } finally { await context?.close().catch(() => {}) }
+  }
+
+  async checkPublication(state: WechatStorageState, remoteId: string): Promise<{
+    state: WechatStorageState
+    status: 'published' | 'unknown'
+    message: string
+    url: string | null
+  }> {
+    let context: BrowserContext | undefined
+    try {
+      context = await this.context(state)
+      const page = await context.newPage()
+      const info = await sessionInfo(page)
+      const records = new URL('/cgi-bin/appmsgpublish', HOME)
+      records.search = new URLSearchParams({ sub: 'list', free_publish_type: '1', begin: '0', count: '20', token: info.token, lang: 'zh_CN', f: 'json', ajax: '1' }).toString()
+      const result = await context.request.get(records.href, { timeout: 20_000 })
+      const match = findPublishedArticle(await result.json().catch(() => null), remoteId)
+      if (match) return { state: await context.storageState(), status: 'published', message: '文章已发表，已核对微信发表记录', url: match.url }
+      return { state: await context.storageState(), status: 'unknown', message: '微信发表记录中暂未找到这篇文章，可能仍在审核；稍后会自动复查', url: null }
+    } finally { if (context) await this.releaseContext(context) }
   }
 
   async close(): Promise<void> {

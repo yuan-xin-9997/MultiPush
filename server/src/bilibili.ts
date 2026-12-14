@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { load } from 'cheerio'
-import { BILIBILI_PARTITIONS, type BilibiliAccount, type BilibiliLogin, type BilibiliPartition, type BilibiliPublication, type BilibiliPublishInput, type BilibiliResolveInput, type MediaAsset, type PlatformRender } from '../../shared/types'
+import { BILIBILI_PARTITIONS, type BilibiliAccount, type BilibiliLogin, type BilibiliPartition, type BilibiliPublication, type BilibiliPublishInput, type BilibiliResolveInput, type MediaAsset, type PlatformRender, type PublicationReconcileResult } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -13,6 +13,7 @@ import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, typ
 import { bilibiliCookies } from './bilibili-cookies'
 import { checkBilibiliVideoStatus, publishBilibiliVideo } from './bilibili-api'
 import type { BilibiliArticleImage, BilibiliDriver, BilibiliIdentity } from './bilibili-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const now = () => new Date().toISOString()
 const LOGIN_TTL = 3 * 60_000
@@ -33,15 +34,70 @@ export class BilibiliService {
   private readonly checks = new Map<string, Promise<BilibiliAccount>>()
   private readonly actions: PlatformActionGuard
   private readonly logins = new Map<string, { userId: string; expiresAt: number; attempt: Awaited<ReturnType<BilibiliDriver['beginLogin']>> }>()
+  private readonly verifier: PublicationVerifier
   private closed = false
 
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: BilibiliDriver) {
     this.key = loadPublisherKey(config.dataDir, 'bilibili')
     this.actions = new PlatformActionGuard(database, 'bilibili')
+    this.verifier = new PublicationVerifier({
+      platform: 'bilibili',
+      label: 'B 站',
+      users: () => database.listUncertainPublicationUsers('bilibili'),
+      hasAccount: userId => database.getBilibiliAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => (ids?.length
+        ? ids.map(id => database.getUncertainPublication('bilibili', userId, id))
+        : database.listUncertainPublications('bilibili', userId, 10)
+      ).filter((item): item is VerifiablePublication => !!item),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveBilibiliPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      resolveDraft: (userId, record, result, message) => !!database.resolveBilibiliPublication(userId, record.id, 'check', {
+        status: 'draft', message, url: record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateBilibiliPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    const state = this.state(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getBilibiliPublication(userId, record.id)
+      if (!current) continue
+      try {
+        if (current.type === 'video') {
+          if (!current.remoteId) {
+            results.push({ status: 'unknown', url: null, message: '没有可核对的 B 站视频编号，请到创作中心确认后人工核实' })
+            continue
+          }
+          const check = await checkBilibiliVideoStatus(bilibiliCookies(state), current.remoteId)
+          results.push({
+            status: check.state === 'published' ? 'published' : 'unknown',
+            url: check.state === 'published' ? current.url : null,
+            remoteId: current.remoteId,
+            message: check.state === 'published' ? check.message : `${check.message}；稍后会自动复查`,
+          })
+          continue
+        }
+        const check = await this.driver.checkArticle(state, current.remoteId, current.title)
+        results.push({ status: check.status, url: null, remoteId: check.remoteId, message: check.message })
+      } catch (error) {
+        results.push({ status: 'unknown', url: null, message: error instanceof Error ? error.message : '自动核实未完成，请稍后重试' })
+      }
+    }
+    return results
   }
 
   close(): void {
     this.closed = true
+    this.verifier.close()
     void this.driver.close()
     for (const login of this.logins.values()) void login.attempt.close()
     this.logins.clear()
@@ -343,6 +399,7 @@ export class BilibiliService {
         status: phase === 'submit' ? 'uncertain' : 'failed',
         message: phase === 'submit' ? `${message}；投稿可能已提交，请到 B 站创作中心核实，避免重复投稿` : message,
       })
+      if (phase === 'submit') this.verifier.schedule(userId, publication.id)
     }
   }
 
@@ -382,6 +439,7 @@ export class BilibiliService {
         status: failedBeforeSubmit ? 'failed' : 'uncertain',
         message: failedBeforeSubmit ? message : `${message}；请到 B 站创作中心确认结果，避免重复发布`,
       })
+      if (!failedBeforeSubmit) this.verifier.schedule(userId, publication.id)
     }
   }
 

@@ -116,6 +116,18 @@ describe('Douyin publishing', () => {
     const retry = await service.publish(alice.id, input)
     expect((await finish(service, alice.id, retry.id)).status).toBe('published')
   })
+  it('auto-verifies an uncertain publication without resubmitting', async () => {
+    const { service, alice, driver, image, article } = setup()
+    const input = { renderId: article().id, mode: 'publish' as const, imageMediaIds: [image().id] }
+    driver.publish.mockRejectedValueOnce(new ApiError(409, 'douyin_result_uncertain', '结果待核实'))
+    const publication = await service.publish(alice.id, input)
+    expect((await finish(service, alice.id, publication.id)).status).toBe('uncertain')
+    driver.checkPublication.mockResolvedValueOnce({ state, status: 'published', url: 'https://www.douyin.com/video/1234567890123456789', message: '已在抖音作品管理中找到该作品' })
+
+    await expect(service.reconcile(alice.id, { manual: true })).resolves.toMatchObject({ checked: 1, published: 1, remaining: 0 })
+    expect(service.get(alice.id, publication.id)).toMatchObject({ status: 'published', message: '已自动核实：已在抖音作品管理中找到该作品' })
+    expect(driver.publish).toHaveBeenCalledTimes(1)
+  })
   it('checks video ownership, excludes mixed media, and deduplicates video bytes', async () => {
     const { config, database, service, alice, bob, driver, article, image } = setup()
     const buffer = Buffer.from('0000ftypisom0000')

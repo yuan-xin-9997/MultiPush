@@ -11,6 +11,7 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import PublicationDeleteButton from './PublicationDeleteButton'
 import SmsLoginModal from './SmsLoginModal'
 import { useSmsLogin } from './useSmsLogin'
+import { useAutoVerify } from './useAutoVerify'
 
 const labels: Record<JuejinPublication['status'], string> = { running: '处理中', draft: '草稿', published: '已发布', failed: '失败', uncertain: '结果待核实' }
 const categories = [
@@ -58,9 +59,8 @@ export default function JuejinPublishPage() {
   const [resolveError, setResolveError] = useState('')
   const article = record?.results.find(result => result.platform === 'juejin')
   const processing = publications.some(item => item.status === 'running')
-  const busy = submitting || processing || resolveBusy
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
   const uncertain = publications.some(item => item.renderId === selectedId && item.status === 'uncertain')
-  const ready = account?.status === 'connected' && !!article && !busy && !recordLoading && !uncertain
 
   const refresh = useCallback(async (force = false) => {
     setRefreshing(true)
@@ -74,6 +74,18 @@ export default function JuejinPublishPage() {
     if (failure?.status === 'rejected') setError(getErrorMessage(failure.reason))
     setRefreshing(false)
   }, [])
+
+  const { verifying, run: verify } = useAutoVerify({
+    label: '掘金',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: useCallback(() => api.juejin.reconcile(), []),
+    refresh,
+    onError: setError,
+  })
+  const busy = submitting || processing || resolveBusy || verifying
+  const ready = account?.status === 'connected' && !!article && !busy && !recordLoading && !uncertain
 
   useEffect(() => { mounted.current = true; void refresh(); return () => { mounted.current = false } }, [refresh])
   useEffect(() => { if (!selectedId && renders.length) setParams({ platform: 'juejin', renderId: renders[0].id }, { replace: true }) }, [selectedId, renders, setParams])
@@ -179,12 +191,12 @@ export default function JuejinPublishPage() {
         </div>
         <div className="publish-mode-switch" role="group" aria-label="发布方式"><button type="button" className={`btn ${mode === 'draft' ? 'btn-primary' : ''}`} disabled={busy} onClick={() => setMode('draft')}>保存草稿</button><button type="button" className={`btn ${mode === 'publish' ? 'btn-primary' : ''}`} disabled={busy} onClick={() => setMode('publish')}>直接发布</button></div>
         <p className="publish-warning"><ShieldCheck size={14} /> 掘金分类和标签会用于文章分发；未识别的标签会使用默认技术标签。发布前可先保存草稿，在掘金编辑器检查图片和代码块。</p>
-        {uncertain ? <div className="publish-warning"><p>这篇内容有结果待核实的掘金任务。请先核实发布结果，再决定是否重新提交。</p><button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(publications.find(item => item.renderId === selectedId && item.status === 'uncertain')!)}>核实结果</button></div> : null}
+        {uncertain ? <div className="publish-warning"><p>这篇内容有结果待核实的掘金任务。系统会自动核实，通常几分钟内会把已发布的文章标记为成功；确认前不会重复提交。</p><button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(publications.find(item => item.renderId === selectedId && item.status === 'uncertain')!)}>核实结果</button></div> : null}
         <div className="publish-submit-actions"><button type="button" className="btn btn-primary" disabled={!ready} onClick={() => setConfirmation(mode)}>{submitting || processing ? <LoaderCircle size={16} className="spin" /> : <Send size={16} />}{mode === 'draft' ? '保存掘金草稿' : '发布到掘金'}</button></div>
         <p className="publish-form-hint" role="status">{account?.status !== 'connected' ? '请先扫码连接掘金。' : busy ? '任务正在处理，请在下方查看进度。' : mode === 'draft' ? '草稿会保存到掘金草稿箱，不会公开。' : '发布后文章会公开显示在掘金。'}</p>
       </> : null}
     </section><aside className="publish-panel publish-preview-panel"><div className="publish-section-head"><h2>掘金预览</h2><p>以掘金实际编辑器和展示效果为准。</p></div>{article ? <div className="juejin-publish-preview"><h3>{article.title}</h3><iframe title="掘金预览" srcDoc={article.html} sandbox="" /></div> : <div className="publish-empty"><p>选择内容后预览掘金文章</p></div>}</aside></div>
-    <section className="publish-panel publish-history"><div className="publish-section-head"><h2>掘金发布记录</h2><p>发布结果会在这里更新，结果待核实时请先到掘金草稿箱核对。</p></div>{!publications.length ? <div className="publish-empty"><p>还没有掘金发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{labels[item.status]}</span></div><small>{item.mode === 'draft' ? '草稿' : '发布'} · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">{item.status === 'draft' ? '打开草稿' : '查看文章'}<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}{item.status === 'draft' || item.status === 'failed' ? <PublicationDeleteButton publication={item} remove={api.juejin.deletePublication} onDeleted={() => setPublications(current => current.filter(entry => entry.id !== item.id))} platformName="掘金" remote={true} disabled={busy} /> : null}</article>)}</div>}</section>
+    <section className="publish-panel publish-history"><div className="publish-section-head"><div><h2>掘金发布记录</h2><p>发布结果会在这里更新，结果待核实时会自动复查。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}</div>{!publications.length ? <div className="publish-empty"><p>还没有掘金发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{labels[item.status]}</span></div><small>{item.mode === 'draft' ? '草稿' : '发布'} · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">{item.status === 'draft' ? '打开草稿' : '查看文章'}<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}{item.status === 'draft' || item.status === 'failed' ? <PublicationDeleteButton publication={item} remove={api.juejin.deletePublication} onDeleted={() => setPublications(current => current.filter(entry => entry.id !== item.id))} platformName="掘金" remote={true} disabled={busy} /> : null}</article>)}</div>}</section>
     <p className="publish-bottom-note"><ShieldCheck size={14} />使用掘金官方二维码或手机验证码登录；草稿与发布均通过掘金网页接口完成，遇到安全验证会停止并保留记录。</p>
     <SmsLoginModal
       open={smsLogin.open}

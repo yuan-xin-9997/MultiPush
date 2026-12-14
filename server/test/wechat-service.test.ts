@@ -44,6 +44,7 @@ function fakeDriver() {
       remoteId: 'wechat-draft-id', url: mode === 'publish' ? 'https://mp.weixin.qq.com/s/published' : null,
     })),
     deleteDraft: vi.fn<WechatBrowserDriver['deleteDraft']>().mockResolvedValue({ state: session, message: '已删除公众号草稿' }),
+    checkPublication: vi.fn<WechatBrowserDriver['checkPublication']>().mockResolvedValue({ state: session, status: 'unknown' as const, message: '暂未找到文章' }),
     close: vi.fn(async () => {}),
   }
   return { driver, attempt }
@@ -404,6 +405,20 @@ describe('WeChat article submission', () => {
       expect((await service.publish(alice.id, input)).id).toBe(publication.id)
       expect(driver.publish).toHaveBeenCalledTimes(1)
     }
+  })
+  it('auto-verifies an uncertain publication without publishing again', async () => {
+    const { service, driver, alice, database, seedAccount, image, article } = setup()
+    seedAccount()
+    driver.publish.mockRejectedValueOnce(new Error('socket lost after publish'))
+    const cover = image(alice.id, 'cover.png')
+    const publication = await service.publish(alice.id, { renderId: article().id, mode: 'publish', coverMediaId: cover.id })
+    expect(await finished(service, alice.id, publication.id)).toMatchObject({ status: 'uncertain' })
+    database.updateWechatPublication(alice.id, publication.id, { remoteId: '123' })
+    driver.checkPublication.mockResolvedValueOnce({ state: session, status: 'published', remoteId: '123', url: 'https://mp.weixin.qq.com/s/published', message: '公众号已发表这篇文章' })
+
+    await expect(service.reconcile(alice.id, { manual: true })).resolves.toMatchObject({ checked: 1, published: 1, remaining: 0 })
+    expect(service.get(alice.id, publication.id)).toMatchObject({ status: 'published', message: '已自动核实：公众号已发表这篇文章', url: 'https://mp.weixin.qq.com/s/published' })
+    expect(driver.publish).toHaveBeenCalledTimes(1)
   })
 })
 

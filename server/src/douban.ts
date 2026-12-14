@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { load } from 'cheerio'
-import type { DoubanAccount, DoubanLogin, DoubanPublication, DoubanPublishInput, DoubanResolveInput, PublicationDeletion } from '../../shared/types'
+import type { DoubanAccount, DoubanLogin, DoubanPublication, DoubanPublishInput, DoubanResolveInput, PublicationDeletion, PublicationReconcileResult } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -9,6 +9,7 @@ import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, typ
 import { downloadPublisherImage, type PublisherImage } from './publisher-image'
 import { doubanNoteUrl, parseDoubanNoteId, prepareDoubanContent } from './douban-content'
 import type { DoubanArticle, DoubanDriver, DoubanIdentity, DoubanLoginAttempt } from './douban-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const TTL = 5 * 60_000
 const MAX_IMAGES = 100
@@ -35,6 +36,7 @@ export class DoubanService {
   private readonly logins = new Map<string, LoginEntry>()
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
+  private readonly verifier: PublicationVerifier
   private readonly checks = new Map<string, Promise<DoubanAccount>>()
   private readonly actions: PlatformActionGuard
   private closed = false
@@ -42,6 +44,21 @@ export class DoubanService {
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: DoubanDriver) {
     this.key = loadPublisherKey(config.dataDir, 'douban')
     this.actions = new PlatformActionGuard(database, 'douban')
+    this.verifier = new PublicationVerifier({
+      platform: 'douban',
+      label: '豆瓣',
+      users: () => database.listUncertainPublicationUsers('douban'),
+      hasAccount: userId => database.getDoubanAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('douban', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('douban', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveDoubanPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateDoubanPublication(userId, record.id, { message }) },
+    })
   }
 
   private idle(userId: string): void {
@@ -242,6 +259,33 @@ export class DoubanService {
     } finally { if (!handedOff) this.active.delete(userId) }
   }
 
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    let state = this.state(userId)
+    const account = this.database.getDoubanAccount(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getDoubanPublication(userId, record.id)
+      if (!current?.remoteId) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的文章编号，请到豆瓣日记列表核实后选择人工核实结果' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId, current.title)
+        state = result.state
+        if (account) this.save(userId, result.state, { accountId: account.accountId, name: account.name || account.accountId })
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
+  }
+
   private async recheck(userId: string, id: string, state: PublisherStorageState, current: DoubanPublication): Promise<void> {
     try {
       const result = current.remoteId
@@ -310,11 +354,13 @@ export class DoubanService {
       const code = error instanceof ApiError ? error.code : ''
       const uncertain = !(error instanceof ApiError) || ['douban_result_uncertain', 'douban_content_mismatch', 'douban_security_check'].includes(code)
       this.database.updateDoubanPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '豆瓣操作中断，结果未确认，请先核对豆瓣日记列表，避免重复发布' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     const pending = [...this.logins.values()].flatMap(entry => [entry.preparing, entry.polling].filter(value => value !== undefined))
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt?.close().catch(() => {}) }
     this.logins.clear()

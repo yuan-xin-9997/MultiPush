@@ -24,6 +24,7 @@ import JianshuPublishPage from './JianshuPublishPage'
 import V2exPublishPage from './V2exPublishPage'
 import BilibiliPublishPage from './BilibiliPublishPage'
 import WechatpicPublishPage from './WechatpicPublishPage'
+import { useAutoVerify } from './useAutoVerify'
 
 const STATUS_LABELS: Record<WechatPublication['status'], string> = {
   running: '处理中', draft: '已保存草稿', awaiting_confirmation: '等待微信确认', published: '已发表', failed: '失败', uncertain: '结果待核实',
@@ -61,9 +62,8 @@ function WechatPublishPage() {
   const [deleteBusy, setDeleteBusy] = useState(false)
   const article = record?.results.find((item) => item.platform === 'wechat')
   const processing = publications.some(isProcessing)
-  const busy = submitting || uploading || processing
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
   const selectedUncertain = publications.some((item) => item.renderId === selectedId && item.status === 'uncertain')
-  const canPublish = account?.status === 'connected' && !!article && !!cover && !busy && !recordLoading && !selectedUncertain
 
   const refresh = useCallback(async (force = false) => {
     setRefreshing(true)
@@ -79,6 +79,18 @@ function WechatPublishPage() {
     if (failure?.status === 'rejected') setError(getErrorMessage(failure.reason))
     setRefreshing(false)
   }, [])
+
+  const { verifying, run: verify } = useAutoVerify({
+    label: '公众号',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: useCallback(() => api.wechat.reconcile(), []),
+    refresh,
+    onError: setError,
+  })
+  const busy = submitting || uploading || processing || verifying
+  const canPublish = account?.status === 'connected' && !!article && !!cover && !busy && !recordLoading && !selectedUncertain
 
   useEffect(() => {
     mounted.current = true
@@ -315,9 +327,9 @@ function WechatPublishPage() {
         <aside className="publish-panel publish-preview-panel" aria-label="公众号排版预览"><div className="publish-section-head"><div><h2>发布预览</h2><p>以公众号实际展示和审核结果为准。</p></div></div>{article ? <><h3>{article.title}</h3><iframe title="待发布的公众号正文" sandbox="" srcDoc={`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;padding:18px;font-family:-apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>${article.html}</body></html>`} /></> : <div className="publish-empty"><FileText size={28} /><p>选择内容后预览公众号排版</p></div>}</aside>
       </div>
 
-      <section className="publish-panel publish-history" aria-labelledby="publish-history-title"><div className="publish-section-head"><div><h2 id="publish-history-title">发布记录</h2><p>草稿与正式发表分别记录，处理中的任务会自动更新。</p></div><a href="https://mp.weixin.qq.com/" className="btn btn-sm" target="_blank" rel="noreferrer">公众号后台<ExternalLink size={13} /></a></div>
+      <section className="publish-panel publish-history" aria-labelledby="publish-history-title"><div className="publish-section-head"><div><h2 id="publish-history-title">发布记录</h2><p>草稿与正式发表分别记录，结果待核实时会自动复查。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}<a href="https://mp.weixin.qq.com/" className="btn btn-sm" target="_blank" rel="noreferrer">公众号后台<ExternalLink size={13} /></a></div>
         {pollError ? <p className="publish-warning" role="alert">{pollError}</p> : null}
-        {!publications.length ? <div className="publish-empty"><Send size={23} /><p>还没有发布记录</p></div> : <div className="publish-history-list">{publications.map((item) => <article className="publish-history-item" key={item.id}><div className="publish-history-summary"><div><h3>{item.title}</h3><small>{item.mode === 'draft' ? '保存草稿' : '正式发表'} · {formatDateTime(item.createdAt)}</small></div><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{isProcessing(item) ? <LoaderCircle size={13} className="spin" /> : null}{STATUS_LABELS[item.status]}</span></div><p className={item.status === 'failed' ? 'publish-failure-message' : ''}>{item.message}</p>{item.status === 'awaiting_confirmation' && item.qrCode ? <div className="publish-confirm-qr"><img src={item.qrCode} alt="请使用公众号管理员微信扫描此二维码确认发表" /><span>请使用公众号管理员微信扫码，并在手机上确认。验证完成后会继续处理，无需重复提交。</span></div> : null}{item.status === 'uncertain' ? <p className="publish-warning">请核对公众号后台的草稿箱与发表记录，确认结果后再操作。系统不会自动重试发表。</p> : null}{item.url && /^https:\/\/mp\.weixin\.qq\.com\//.test(item.url) ? <a href={item.url} target="_blank" rel="noreferrer" className="btn btn-sm">{item.status === 'published' ? '查看文章' : '打开公众号后台'}<ExternalLink size={13} /></a> : null}{(item.status === 'draft' || item.status === 'failed') && !isProcessing(item) ? <button type="button" className="btn btn-sm publish-delete-button" disabled={busy || deleteBusy} onClick={() => setDeleteTarget(item)}><Trash2 size={13} />{item.status === 'failed' ? '删除记录' : '删除草稿'}</button> : null}</article>)}</div>}
+        {!publications.length ? <div className="publish-empty"><Send size={23} /><p>还没有发布记录</p></div> : <div className="publish-history-list">{publications.map((item) => <article className="publish-history-item" key={item.id}><div className="publish-history-summary"><div><h3>{item.title}</h3><small>{item.mode === 'draft' ? '保存草稿' : '正式发表'} · {formatDateTime(item.createdAt)}</small></div><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{isProcessing(item) ? <LoaderCircle size={13} className="spin" /> : null}{STATUS_LABELS[item.status]}</span></div><p className={item.status === 'failed' ? 'publish-failure-message' : ''}>{item.message}</p>{item.status === 'awaiting_confirmation' && item.qrCode ? <div className="publish-confirm-qr"><img src={item.qrCode} alt="请使用公众号管理员微信扫描此二维码确认发表" /><span>请使用公众号管理员微信扫码，并在手机上确认。验证完成后会继续处理，无需重复提交。</span></div> : null}{item.status === 'uncertain' ? <p className="publish-warning">系统会自动复查草稿箱与发表记录，并把已确认发表的文章标记为成功；确认前不会重复提交。</p> : null}{item.url && /^https:\/\/mp\.weixin\.qq\.com\//.test(item.url) ? <a href={item.url} target="_blank" rel="noreferrer" className="btn btn-sm">{item.status === 'published' ? '查看文章' : '打开公众号后台'}<ExternalLink size={13} /></a> : null}{(item.status === 'draft' || item.status === 'failed') && !isProcessing(item) ? <button type="button" className="btn btn-sm publish-delete-button" disabled={busy || deleteBusy} onClick={() => setDeleteTarget(item)}><Trash2 size={13} />{item.status === 'failed' ? '删除记录' : '删除草稿'}</button> : null}</article>)}</div>}
       </section>
 
       <p className="publish-bottom-note"><ShieldCheck size={14} />通过微信官方页面扫码，不需要提供公众号密码。知乎可在发布中心切换平台后连接并发布。</p>

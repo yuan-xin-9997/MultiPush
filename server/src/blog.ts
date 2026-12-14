@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { load } from 'cheerio'
-import type { BlogAccount, BlogConnectInput, BlogPublication, BlogPublishInput, BlogResolveInput, PublicationDeletion } from '../../shared/types'
+import type { BlogAccount, BlogConnectInput, BlogPublication, BlogPublishInput, BlogResolveInput, PublicationDeletion, PublicationReconcileResult } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -12,6 +12,7 @@ import { decryptPublisherSecret, encryptPublisherSecret, loadPublisherKey } from
 import { downloadPublisherImage, publisherImage, type PublisherImage } from './publisher-image'
 import { blogImagePath, prepareBlogContent, verifyBlogContent } from './blog-content'
 import { HaloBlogDriver, canonicalBlogBaseUrl, type BlogArticle, type BlogCredentials, type BlogDriver } from './blog-halo'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const MAX_IMAGES = 200
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -22,6 +23,7 @@ export class BlogService {
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
   private readonly checks = new Map<string, Promise<BlogAccount>>()
+  private readonly verifier: PublicationVerifier
   private readonly actions: PlatformActionGuard
   private closed = false
 
@@ -33,6 +35,45 @@ export class BlogService {
   ) {
     this.key = loadPublisherKey(config.dataDir, 'blog')
     this.actions = new PlatformActionGuard(database, 'blog')
+    this.verifier = new PublicationVerifier({
+      platform: 'blog',
+      label: '个人博客',
+      users: () => database.listUncertainPublicationUsers('blog'),
+      hasAccount: userId => database.getBlogAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('blog', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('blog', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveBlogPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateBlogPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    const credentials = this.credentials(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getBlogPublication(userId, record.id)
+      if (!current?.remoteId) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的远端编号，请在个人博客后台核实后选择人工核实结果' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(credentials, current.remoteId, current.title)
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
   }
 
   private idle(userId: string): void {
@@ -290,11 +331,13 @@ export class BlogService {
       const code = error instanceof ApiError ? error.code : ''
       const uncertain = !(error instanceof ApiError) || ['blog_result_uncertain', 'blog_draft_missing', 'blog_draft_changed', 'blog_content_mismatch', 'blog_publish_unverified'].includes(code)
       this.database.updateBlogPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '个人博客操作中断，结果未确认，请先核对博客后台，避免重复提交' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     await Promise.allSettled([...this.jobs.values(), ...this.checks.values()])
   }
 }

@@ -85,6 +85,20 @@ describe('Juejin publishing', () => {
     expect(service.get(alice.id, publication.id)).toMatchObject({ status: 'published', remoteId: '7000000000000000001' })
   })
 
+  it('reconciles an uncertain publication without resubmitting it', async () => {
+    const { service, alice, driver, article, database } = setup()
+    const render = await article()
+    driver.publish.mockRejectedValueOnce(new ApiError(502, 'juejin_result_uncertain', '结果待核实'))
+    const publication = await service.publish(alice.id, { renderId: render.id, mode: 'publish' })
+    expect((await finish(service, alice.id, publication.id)).status).toBe('uncertain')
+    database.updateJuejinPublication(alice.id, publication.id, { remoteId: '7000000000000000001' })
+    driver.checkPublication.mockResolvedValueOnce({ state, status: 'published', url: 'https://juejin.cn/post/7000000000000000001', message: '文章已发布' })
+
+    await expect(service.reconcile(alice.id, { manual: true })).resolves.toMatchObject({ checked: 1, published: 1, remaining: 0, skipped: false })
+    expect(service.get(alice.id, publication.id)).toMatchObject({ status: 'published', message: '已自动核实：文章已发布', url: 'https://juejin.cn/post/7000000000000000001' })
+    expect(driver.publish).toHaveBeenCalledTimes(1)
+  })
+
 
   it('deletes a draft remotely and never removes published records', async () => {
     const { service, alice, bob, driver, article } = setup()

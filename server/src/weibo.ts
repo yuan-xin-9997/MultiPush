@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { PublicationDeletion, WeiboAccount, WeiboLogin, WeiboPublication, WeiboPublishInput, WeiboResolveInput, WeiboThreadPart } from '../../shared/types'
+import type { PublicationDeletion, PublicationReconcileResult, WeiboAccount, WeiboLogin, WeiboPublication, WeiboPublishInput, WeiboResolveInput, WeiboThreadPart } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
@@ -10,6 +10,7 @@ import { UPLOAD_FILENAME_PATTERN } from './upload'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, type PublisherStorageState } from './publisher-session'
 import { downloadPublisherImage, publisherImage, type PublisherImage } from './publisher-image'
 import type { WeiboArticle, WeiboDriver, WeiboIdentity, WeiboLoginAttempt } from './weibo-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const TTL = 5 * 60_000
 const MAX_IMAGES = 9
@@ -39,12 +40,60 @@ export class WeiboService {
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
   private readonly checks = new Map<string, Promise<WeiboAccount>>()
+  private readonly verifier: PublicationVerifier
   private readonly actions: PlatformActionGuard
   private closed = false
 
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: WeiboDriver) {
     this.key = loadPublisherKey(config.dataDir, 'weibo')
     this.actions = new PlatformActionGuard(database, 'weibo')
+    this.verifier = new PublicationVerifier({
+      platform: 'weibo',
+      label: '微博',
+      users: () => database.listUncertainPublicationUsers('weibo'),
+      hasAccount: userId => database.getWeiboAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('weibo', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('weibo', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveWeiboPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateWeiboPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    let state = this.state(userId)
+    const account = this.database.getWeiboAccount(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getWeiboPublication(userId, record.id)
+      if (!current?.remoteId) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的微博编号，请到微博主页核实后选择人工核实结果' })
+        continue
+      }
+      if (current.thread?.some((part) => part.status === 'failed')) {
+        const done = current.thread.filter((part) => part.status === 'published').length
+        results.push({ status: 'unknown', url: current.url, message: `根微博已存在，但微博串仅完成 ${done}/${current.thread.length} 条；请到微博主页补齐后再人工核实` })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId, current.title)
+        state = result.state
+        if (account) this.save(userId, result.state, { accountId: account.accountId, name: account.name || '微博用户' })
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
   }
 
   private idle(userId: string): void {
@@ -327,11 +376,13 @@ export class WeiboService {
       const code = error instanceof ApiError ? error.code : ''
       const uncertain = !(error instanceof ApiError) || code === 'weibo_result_uncertain'
       this.database.updateWeiboPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '微博操作中断，结果未确认，请先核对微博主页，避免重复发布' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     const pending = [...this.logins.values()].flatMap(entry => [entry.preparing, entry.polling].filter(value => value !== undefined))
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt?.close().catch(() => {}) }
     this.logins.clear()

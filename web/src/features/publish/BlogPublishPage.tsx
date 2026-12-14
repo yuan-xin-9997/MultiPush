@@ -8,6 +8,7 @@ import { getErrorMessage } from '@/lib/errors'
 import { formatDateTime } from '@/lib/utils'
 import Modal from '@/components/Modal'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import { useAutoVerify } from './useAutoVerify'
 
 const labels: Record<BlogPublication['status'], string> = { running: '处理中', draft: '已保存草稿', published: '已发布', failed: '失败', uncertain: '结果待核实' }
 const safeUrl = (value: string | null) => !!value && /^https?:\/\//i.test(value)
@@ -41,9 +42,20 @@ export default function BlogPublishPage() {
   const [deleteBusy, setDeleteBusy] = useState(false)
   const article = record?.results.find(result => result.platform === 'blog')
   const processing = publications.some(item => item.status === 'running')
-  const busy = submitting || uploading || processing || resolveBusy || connecting
+  const busyBase = submitting || uploading || processing || resolveBusy || connecting
   const uncertainItems = publications.filter(item => item.renderId === selectedId && item.status === 'uncertain')
   const uncertain = uncertainItems.length > 0
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
+  const { verifying, run: verify } = useAutoVerify({
+    label: '个人博客',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: () => api.blog.reconcile(),
+    refresh: () => refresh(),
+    onError: setError,
+  })
+  const busy = busyBase || verifying
   const ready = account?.status === 'connected' && !!article && !busy && !recordLoading && !uncertain
 
   const refresh = useCallback(async (force = false) => {
@@ -186,7 +198,7 @@ export default function BlogPublishPage() {
         <p className="publish-form-hint" role="status">{account?.status !== 'connected' ? '请先连接个人博客。' : busy ? '任务正在处理，请在下方查看进度。' : '发布后文章会出现在个人博客文章列表中。'}</p>
       </> : null}
     </section><aside className="publish-panel publish-preview-panel"><div className="publish-section-head"><h2>个人博客文章预览</h2><p>以 Halo 主题实际渲染为准。</p></div>{article ? <><h3>{article.title}</h3><iframe title="待发布的个人博客正文" sandbox="" srcDoc={`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>body{padding:18px;font-family:sans-serif;overflow-wrap:anywhere;background:#fafaf9;color:#1c1917}img{max-width:100%;height:auto}</style><body>${article.html}</body></html>`} /></> : <div className="publish-empty"><p>选择内容后预览个人博客排版</p></div>}</aside></div>
-    <section className="publish-panel publish-history"><div className="publish-section-head"><h2>个人博客发布记录</h2><p>草稿和正式发布分别记录，处理中的任务会自动更新。</p></div>{!publications.length ? <div className="publish-empty"><p>还没有个人博客发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : ''}`}>{labels[item.status]}</span></div><small>{item.mode === 'draft' ? '保存草稿' : '正式发布'} · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">{item.status === 'published' ? '查看博客文章' : '打开博客草稿'}<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.status === 'draft' || item.status === 'failed' ? <button type="button" className="btn btn-sm publish-delete-button" disabled={busy || deleteBusy} onClick={() => setDeleteTarget(item)}><Trash2 size={13} />{item.status === 'failed' ? '删除记录' : '删除草稿'}</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}</article>)}</div>}</section>
+    <section className="publish-panel publish-history"><div className="publish-section-head"><div><h2>个人博客发布记录</h2><p>草稿和正式发布分别记录，处理中的任务会自动更新。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}</div>{!publications.length ? <div className="publish-empty"><p>还没有个人博客发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-title"><strong>{item.title}</strong><span className={`publish-status ${item.status === 'published' || item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : ''}`}>{labels[item.status]}</span></div><small>{item.mode === 'draft' ? '保存草稿' : '正式发布'} · {formatDateTime(item.createdAt)}</small><p>{item.message}</p>{safeUrl(item.url) ? <a className="btn btn-sm" href={item.url!} target="_blank" rel="noreferrer">{item.status === 'published' ? '查看博客文章' : '打开博客草稿'}<ExternalLink size={13} /></a> : null}{item.status === 'uncertain' ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openResolution(item)}>核实结果</button> : null}{item.status === 'draft' || item.status === 'failed' ? <button type="button" className="btn btn-sm publish-delete-button" disabled={busy || deleteBusy} onClick={() => setDeleteTarget(item)}><Trash2 size={13} />{item.status === 'failed' ? '删除记录' : '删除草稿'}</button> : null}{item.resolutions?.length ? <details className="publish-resolution-history"><summary>核实记录（{item.resolutions.length}）</summary>{item.resolutions.map(entry => <p key={entry.id}><small>{formatDateTime(entry.createdAt)}</small> · {entry.message}</p>)}</details> : null}</article>)}</div>}</section>
     <p className="publish-bottom-note"><ShieldCheck size={14} />个人令牌只加密保存在本机服务，不会返回给浏览器；可随时在 Halo 后台撤销令牌。</p>
     <Modal open={connectOpen} onClose={() => { if (!connecting) setConnectOpen(false) }} title="连接个人博客" subtitle="Halo 2.x 地址与个人令牌" size="compact" closeOnBackdrop={!connecting}>
       <div className="blog-connect-form">

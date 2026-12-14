@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useAutoVerify } from './useAutoVerify'
 import { ArrowRight, CheckCircle2, ExternalLink, FileText, Images, KeyRound, LoaderCircle, LogOut, RefreshCw, Send, ShieldCheck, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { RenderListItem, RenderRecord, WechatpicAccount, WechatpicPublication } from '@shared/types'
@@ -42,9 +43,8 @@ export default function WechatpicPublishPage() {
   const sticker = record?.results.find((item) => item.platform === 'wechatpic')
   const images = sticker?.assets.filter((asset) => asset.kind === 'image') ?? []
   const processing = publications.some((item) => item.status === 'running')
-  const busy = submitting || processing || connecting
+  const uncertainTotal = publications.filter(item => item.status === 'uncertain').length
   const uncertain = publications.some((item) => item.renderId === selectedId && item.status === 'uncertain')
-  const canPublish = account?.status === 'connected' && !!sticker && images.length > 0 && !busy && !recordLoading && !uncertain
 
   const refresh = useCallback(async (force = false) => {
     setRefreshing(true)
@@ -62,6 +62,18 @@ export default function WechatpicPublishPage() {
     if (failure?.status === 'rejected') setError(getErrorMessage(failure.reason))
     setRefreshing(false)
   }, [])
+
+  const { verifying, run: verify } = useAutoVerify({
+    label: '公众号贴图',
+    enabled: account?.status === 'connected' && !refreshing,
+    uncertain: uncertainTotal,
+    processing,
+    reconcile: useCallback(() => api.wechatpic.reconcile(), []),
+    refresh,
+    onError: setError,
+  })
+  const busy = submitting || processing || connecting || verifying
+  const canPublish = account?.status === 'connected' && !!sticker && images.length > 0 && !busy && !recordLoading && !uncertain
 
   useEffect(() => {
     mounted.current = true
@@ -207,8 +219,8 @@ export default function WechatpicPublishPage() {
         <p className="publish-form-hint" role="status">{account?.status !== 'connected' ? '请先连接公众号（AppID / AppSecret）。' : !images.length ? '贴图至少需要 1 张正文图片。' : busy ? '任务正在处理，请在下方查看进度。' : '草稿创建后，请到公众号后台「草稿箱」检查并手动发表。'}</p>
       </> : null}
     </section><aside className="publish-panel publish-preview-panel"><div className="publish-section-head"><div><h2>贴图预览</h2><p>以公众号实际展示为准。</p></div></div>{sticker ? <><h3>{sticker.title}</h3><iframe title="待发布的公众号贴图" sandbox="" srcDoc={`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>body{margin:0;padding:18px;font-family:-apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif;overflow-wrap:anywhere}img{display:block;width:100%;height:auto;margin:0 0 3px}p{font-size:15px;line-height:1.85;color:#191919;margin:0 0 12px}</style><body>${sticker.html}</body></html>`} /></> : <div className="publish-empty"><Images size={28} /><p>选择内容后预览贴图排版</p></div>}</aside></div>
-    <section className="publish-panel publish-history"><div className="publish-section-head"><div><h2>贴图发布记录</h2><p>贴图只创建草稿，正式发表请在公众号后台手动完成。</p></div><a href="https://mp.weixin.qq.com/" className="btn btn-sm" target="_blank" rel="noreferrer">公众号后台<ExternalLink size={13} /></a></div>
-      {!publications.length ? <div className="publish-empty"><Send size={23} /><p>还没有贴图发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-summary"><div><h3>{item.title}</h3><small>保存草稿 · {formatDateTime(item.createdAt)}</small></div><span className={`publish-status ${item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{item.status === 'running' ? <LoaderCircle size={13} className="spin" /> : null}{labels[item.status]}</span></div><p className={item.status === 'failed' ? 'publish-failure-message' : ''}>{item.message}</p>{item.status === 'uncertain' ? <p className="publish-warning">请先到公众号后台「草稿箱」核对是否已创建这份贴图草稿；确认后删除本条记录即可继续新的提交，系统不会自动重试。</p> : null}{item.status === 'draft' || item.status === 'failed' ? <button type="button" className="btn btn-sm publish-delete-button" disabled={busy || deleteBusy} onClick={() => setDeleteTarget(item)}><Trash2 size={13} />{item.status === 'failed' ? '删除记录' : '删除草稿'}</button> : null}</article>)}</div>}
+    <section className="publish-panel publish-history"><div className="publish-section-head"><div><h2>贴图发布记录</h2><p>贴图只创建草稿，正式发表请在公众号后台手动完成；草稿结果会自动复查。</p></div>{uncertainTotal ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void verify()}><RefreshCw size={14} className={verifying ? 'spin' : undefined} />{verifying ? '正在核实…' : `自动核实（${uncertainTotal}）`}</button> : null}<a href="https://mp.weixin.qq.com/" className="btn btn-sm" target="_blank" rel="noreferrer">公众号后台<ExternalLink size={13} /></a></div>
+      {!publications.length ? <div className="publish-empty"><Send size={23} /><p>还没有贴图发布记录</p></div> : <div className="publish-history-list">{publications.map(item => <article key={item.id} className="publish-history-item"><div className="publish-history-summary"><div><h3>{item.title}</h3><small>保存草稿 · {formatDateTime(item.createdAt)}</small></div><span className={`publish-status ${item.status === 'draft' ? 'is-success' : item.status === 'failed' ? 'is-error' : item.status === 'uncertain' ? 'is-warning' : ''}`}>{item.status === 'running' ? <LoaderCircle size={13} className="spin" /> : null}{labels[item.status]}</span></div><p className={item.status === 'failed' ? 'publish-failure-message' : ''}>{item.message}</p>{item.status === 'uncertain' ? <p className="publish-warning">系统会自动核对公众号「草稿箱」，确认草稿已创建后会更新状态；确认前不会重复提交。</p> : null}{item.status === 'draft' || item.status === 'failed' ? <button type="button" className="btn btn-sm publish-delete-button" disabled={busy || deleteBusy} onClick={() => setDeleteTarget(item)}><Trash2 size={13} />{item.status === 'failed' ? '删除记录' : '删除草稿'}</button> : null}</article>)}</div>}
     </section>
     <p className="publish-bottom-note"><ShieldCheck size={14} />AppSecret 只加密保存在本机服务，不会返回给浏览器；如提示 IP 白名单错误，请在微信开发者平台「我的业务 → 公众号/服务号 → 基础信息 → 开发密钥 → API IP 白名单」添加本机出口 IP。</p>
     <Modal open={connectOpen} onClose={() => { if (!connecting) setConnectOpen(false) }} title="连接公众号（贴图）" subtitle="微信开发者平台「我的业务 → 公众号/服务号 → 基础信息」中的 AppID 与 AppSecret" size="compact" closeOnBackdrop={!connecting}>

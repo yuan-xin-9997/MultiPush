@@ -4,6 +4,7 @@ import { currentUser } from '../auth'
 import { asyncHandler } from '../errors'
 import { parseInput } from '../validation'
 import type { BilibiliService } from '../bilibili'
+import { reconcileSchema } from './publication-reconcile'
 
 const publishSchema = z.object({
   renderId: z.uuid(),
@@ -32,6 +33,10 @@ export function createBilibiliRouter(service: BilibiliService): Router {
   router.delete('/account', asyncHandler(async (req, res) => { await service.disconnect(currentUser(req).id); res.json({ ok: true }) }))
   router.get('/partitions', asyncHandler((_req, res) => { res.json({ partitions: service.partitions() }) }))
   router.get('/publications', asyncHandler((req, res) => { res.json({ publications: service.list(currentUser(req).id) }) }))
+  router.post('/publications/reconcile', asyncHandler(async (req, res) => {
+    const body = parseInput(reconcileSchema, req.body)
+    res.json({ result: await service.reconcile(currentUser(req).id, { manual: true, ids: body.ids }) })
+  }))
   router.get('/publications/:id', asyncHandler((req, res) => { res.json({ publication: service.get(currentUser(req).id, req.params.id) }) }))
   router.delete('/publications/:id', asyncHandler(async (req, res) => { res.json(await service.remove(currentUser(req).id, req.params.id)) }))
   router.post('/publications/:id/resolve', asyncHandler(async (req, res) => {

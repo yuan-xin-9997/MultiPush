@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { PublicationDeletion, WechatpicAccount, WechatpicConnectInput, WechatpicPublication, WechatpicPublishInput } from '../../shared/types'
+import type { PublicationDeletion, PublicationReconcileResult, WechatpicAccount, WechatpicConnectInput, WechatpicPublication, WechatpicPublishInput } from '../../shared/types'
 import { getCaptionBody } from '../../shared/render-workbench'
 import type { AppConfig } from './config'
 import type { Database } from './db'
@@ -10,6 +10,7 @@ import { PlatformActionGuard } from './platform-actions'
 import { UPLOAD_FILENAME_PATTERN } from './upload'
 import { decryptPublisherSecret, encryptPublisherSecret, loadPublisherKey } from './publisher-session'
 import { STICKER_IMAGE_MAX_BYTES, type StickerDraft, type StickerImage, type WechatStickerCredentials, type WechatStickerDriver } from './wechatpic-api'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const MAX_IMAGES = 20
 const MAX_BODY_CHARS = 20_000
@@ -23,6 +24,7 @@ export class WechatpicService {
   private readonly jobs = new Map<string, Promise<void>>()
   private readonly checks = new Map<string, Promise<WechatpicAccount>>()
   private readonly actions: PlatformActionGuard
+  private readonly verifier: PublicationVerifier
   private closed = false
 
   constructor(
@@ -32,6 +34,45 @@ export class WechatpicService {
   ) {
     this.key = loadPublisherKey(config.dataDir, 'wechatpic')
     this.actions = new PlatformActionGuard(database, 'wechatpic')
+    this.verifier = new PublicationVerifier({
+      platform: 'wechatpic',
+      label: '公众号贴图',
+      users: () => database.listUncertainPublicationUsers('wechatpic'),
+      hasAccount: userId => database.getWechatpicAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('wechatpic', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('wechatpic', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: () => false,
+      resolveDraft: (userId, record, result, message) => {
+        if (!database.getWechatpicPublication(userId, record.id)) return false
+        database.updateWechatpicPublication(userId, record.id, { status: 'draft', message, remoteId: result.remoteId || record.remoteId })
+        return true
+      },
+      note: (userId, record, message) => { database.updateWechatpicPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    const credentials = this.credentials(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getWechatpicPublication(userId, record.id)
+      if (!current) continue
+      try {
+        const result = await this.driver.checkPublication(credentials, current.remoteId, current.title)
+        results.push({ status: result.status, url: null, remoteId: result.remoteId, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试' })
+      }
+    }
+    return results
   }
 
   private idle(userId: string): void {
@@ -265,11 +306,13 @@ export class WechatpicService {
         status: knownRejection ? 'failed' : 'uncertain',
         message: knownRejection ? message : `${message}；请核对公众号后台草稿箱后删除本记录再重试`,
       })
+      if (!knownRejection) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     await Promise.allSettled([...this.jobs.values(), ...this.checks.values()])
   }
 }

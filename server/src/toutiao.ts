@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { load } from 'cheerio'
-import type { PublicationDeletion, ToutiaoAccount, ToutiaoLogin, ToutiaoPublication, ToutiaoPublishInput, ToutiaoResolveInput } from '../../shared/types'
+import type { PublicationDeletion, PublicationReconcileResult, ToutiaoAccount, ToutiaoLogin, ToutiaoPublication, ToutiaoPublishInput, ToutiaoResolveInput } from '../../shared/types'
 import type { AppConfig } from './config'
 import type { Database } from './db'
 import { ApiError, notFound } from './errors'
 import { PlatformActionGuard } from './platform-actions'
 import { decryptPublisherSession, encryptPublisherSession, loadPublisherKey, type PublisherStorageState } from './publisher-session'
 import type { ToutiaoArticle, ToutiaoDriver, ToutiaoIdentity, ToutiaoLoginAttempt } from './toutiao-browser'
+import { PublicationVerifier, type PublicationCheck, type VerifiablePublication } from './publication-verification'
 
 const TTL = 5 * 60_000
 const now = () => new Date().toISOString()
@@ -30,12 +31,55 @@ export class ToutiaoService {
   private readonly active = new Set<string>()
   private readonly jobs = new Map<string, Promise<void>>()
   private readonly checks = new Map<string, Promise<ToutiaoAccount>>()
+  private readonly verifier: PublicationVerifier
   private readonly actions: PlatformActionGuard
   private closed = false
 
   constructor(private readonly database: Database, private readonly config: AppConfig, private readonly driver: ToutiaoDriver) {
     this.key = loadPublisherKey(config.dataDir, 'toutiao')
     this.actions = new PlatformActionGuard(database, 'toutiao')
+    this.verifier = new PublicationVerifier({
+      platform: 'toutiao',
+      label: '今日头条',
+      users: () => database.listUncertainPublicationUsers('toutiao'),
+      hasAccount: userId => database.getToutiaoAccount(userId)?.status === 'connected',
+      busy: userId => this.active.has(userId),
+      list: (userId, ids) => ids?.length
+        ? ids.map(id => database.getUncertainPublication('toutiao', userId, id)).filter((item): item is VerifiablePublication => !!item)
+        : database.listUncertainPublications('toutiao', userId, 10),
+      check: (userId, records) => this.checkMany(userId, records),
+      resolve: (userId, record, result, message) => !!database.resolveToutiaoPublication(userId, record.id, 'check', {
+        status: 'published', message, url: result.url || record.url, remoteId: result.remoteId || record.remoteId,
+      }),
+      note: (userId, record, message) => { database.updateToutiaoPublication(userId, record.id, { message }) },
+    })
+  }
+
+  async reconcile(userId: string, options: { ids?: string[]; manual?: boolean } = {}): Promise<PublicationReconcileResult> {
+    return this.verifier.reconcile(userId, options)
+  }
+
+  private async checkMany(userId: string, records: VerifiablePublication[]): Promise<PublicationCheck[]> {
+    let state = this.state(userId)
+    const account = this.database.getToutiaoAccount(userId)
+    const results: PublicationCheck[] = []
+    for (const record of records) {
+      const current = this.database.getToutiaoPublication(userId, record.id)
+      if (!current?.remoteId) {
+        results.push({ status: 'unknown', url: null, message: '没有可核对的文章编号，请到今日头条后台核实后选择人工核实结果' })
+        continue
+      }
+      try {
+        const result = await this.driver.checkPublication(state, current.remoteId, current.title)
+        state = result.state
+        if (account) this.save(userId, result.state, { accountId: account.accountId, name: account.name || account.accountId })
+        results.push({ status: result.status, url: result.url, message: result.message })
+      } catch (error) {
+        this.expire(userId, error)
+        results.push({ status: 'unknown', url: null, message: error instanceof ApiError ? error.message : '自动核实未完成，请稍后重试或填写人工核实结果' })
+      }
+    }
+    return results
   }
 
   private idle(userId: string): void {
@@ -285,11 +329,13 @@ export class ToutiaoService {
       const code = error instanceof ApiError ? error.code : ''
       const uncertain = !(error instanceof ApiError) || code === 'toutiao_result_uncertain'
       this.database.updateToutiaoPublication(userId, id, { status: uncertain ? 'uncertain' : 'failed', message: error instanceof ApiError ? error.message : '今日头条操作中断，结果未确认，请先核对创作中心，避免重复发布' })
+      if (uncertain) this.verifier.schedule(userId, id)
     }
   }
 
   async close(): Promise<void> {
     this.closed = true
+    this.verifier.close()
     const pending = [...this.logins.values()].flatMap(entry => [entry.preparing, entry.polling].filter(value => value !== undefined))
     for (const entry of this.logins.values()) { clearTimeout(entry.timer); await entry.attempt?.close().catch(() => {}) }
     this.logins.clear()
