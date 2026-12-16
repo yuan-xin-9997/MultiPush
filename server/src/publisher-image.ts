@@ -1,12 +1,58 @@
 import dns from 'node:dns/promises'
+import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
+import path from 'node:path'
 import { ApiError } from './errors'
 import { isPublicAddress } from './network-guard'
+import { UPLOAD_FILENAME_PATTERN } from './upload'
 export interface PublisherImage { name: string; mimeType: string; buffer: Buffer }
 
 const MAX_BYTES = 10 * 1024 * 1024
+
+export interface PublisherImageOptions {
+  /** Directory holding this deployment's uploaded images. */
+  uploadsDir?: string
+  /** Public base URLs whose `/uploads/<filename>` paths refer to local files. */
+  ownOrigins?: Array<string | null | undefined>
+}
+
+/**
+ * Resolve an image URL that points at one of this deployment's own uploads.
+ * Returns the validated filename, or null when the URL is external.
+ */
+function ownUploadFilename(src: string, options: PublisherImageOptions): string | null {
+  const raw = src.trim()
+  if (!raw || /^data:/i.test(raw)) return null
+  let url: URL
+  try {
+    url = raw.startsWith('/') ? new URL(raw, 'https://multipush.invalid') : new URL(raw)
+  } catch {
+    return null
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null
+  if (!url.pathname.startsWith('/uploads/')) return null
+  if (url.origin !== 'https://multipush.invalid') {
+    const ownOrigins = new Set<string>()
+    for (const origin of options.ownOrigins ?? []) {
+      if (!origin) continue
+      try {
+        ownOrigins.add(new URL(origin).origin)
+      } catch {
+        // Ignore malformed configuration origins.
+      }
+    }
+    if (!ownOrigins.has(url.origin)) return null
+  }
+  let filename: string
+  try {
+    filename = decodeURIComponent(url.pathname.slice('/uploads/'.length))
+  } catch {
+    return null
+  }
+  return UPLOAD_FILENAME_PATTERN.test(filename) ? filename : null
+}
 
 export function publisherImage(buffer: Buffer, webp = false): PublisherImage {
   if (!buffer.length || buffer.length > MAX_BYTES) throw new Error('图片为空或超过 10 MB')
@@ -19,13 +65,28 @@ export function publisherImage(buffer: Buffer, webp = false): PublisherImage {
 }
 
 /** No cookies or credentials; pin validated DNS addresses and recheck every redirect. */
-export async function downloadPublisherImage(src: string, platform: 'wechat' | 'zhihu' | 'weibo' | 'toutiao' | 'baijiahao' | 'douban' | 'jianshu' | 'sspai' | 'blog' = 'wechat'): Promise<PublisherImage> {
+export async function downloadPublisherImage(
+  src: string,
+  platform: 'wechat' | 'zhihu' | 'weibo' | 'toutiao' | 'baijiahao' | 'douban' | 'jianshu' | 'sspai' | 'blog' = 'wechat',
+  options: PublisherImageOptions = {},
+): Promise<PublisherImage> {
   try {
     if (/^data:/i.test(src)) {
       if (src.length > MAX_BYTES * 1.4) throw new Error('图片超过 10 MB')
       const match = /^data:image\/(png|jpeg|gif|webp);base64,([a-z0-9+/=\s]+)$/i.exec(src)
       if (!match) throw new Error('不支持的内嵌图片格式')
       return publisherImage(Buffer.from(match[2], 'base64'), platform !== 'wechat')
+    }
+    const ownFilename = ownUploadFilename(src, options)
+    if (ownFilename) {
+      if (!options.uploadsDir) throw new Error('无法定位本地上传图片目录')
+      let buffer: Buffer
+      try {
+        buffer = await readFile(path.join(options.uploadsDir, ownFilename))
+      } catch {
+        throw new Error('本地上传图片不存在，请重新上传')
+      }
+      return { ...publisherImage(buffer, platform !== 'wechat'), name: ownFilename }
     }
     const signal = AbortSignal.timeout(20_000)
     let url = new URL(src)

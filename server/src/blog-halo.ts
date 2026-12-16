@@ -66,6 +66,9 @@ export interface HaloTag {
   spec: { displayName: string }
 }
 
+/** Public Halo origin -> internal API origin mapping from configuration. */
+export type HaloInternalOrigins = Readonly<Record<string, string>>
+
 type Json = Record<string, unknown>
 
 function object(value: unknown): Json {
@@ -114,13 +117,39 @@ export async function canonicalBlogBaseUrl(input: string, allowPrivate = false):
 }
 
 export class HaloClient {
+  /** Public blog base URL used for permanent links, console links and image paths. */
   readonly baseUrl: string
+  /** API base URL used for requests; may be an explicitly configured internal origin. */
+  readonly apiBaseUrl: string
+  private readonly internalOrigin: string | null
   private readonly token: string
 
-  constructor(credentials: BlogCredentials, private readonly allowPrivate = false) {
+  constructor(
+    credentials: BlogCredentials,
+    private readonly allowPrivate = false,
+    internalOrigins: HaloInternalOrigins = {},
+  ) {
     this.baseUrl = normalizeBlogBaseUrl(credentials.baseUrl)
+    const resolved = resolveHaloApiBase(this.baseUrl, internalOrigins)
+    this.apiBaseUrl = resolved.apiBaseUrl
+    this.internalOrigin = resolved.internalOrigin
     this.token = credentials.token.trim()
     if (!this.token) throw new ApiError(400, 'blog_token_invalid', '请输入 Halo 个人令牌')
+  }
+
+  /** Map an internal API URL back to the public blog origin, preserving relative paths. */
+  publicUrl(value: string | null | undefined): string | null {
+    if (!value) return null
+    if (!this.internalOrigin) return value
+    try {
+      const url = new URL(value)
+      if (url.origin === this.internalOrigin) {
+        return `${new URL(this.baseUrl).origin}${url.pathname}${url.search}${url.hash}`
+      }
+    } catch {
+      // Relative permalinks are resolved against the public base by the caller.
+    }
+    return value
   }
 
   private async request<T>(
@@ -135,12 +164,13 @@ export class HaloClient {
     }
     let response
     try {
-      response = await guardedRequest(`${this.baseUrl}${path}`, {
+      response = await guardedRequest(`${this.apiBaseUrl}${path}`, {
         method: init.method ?? 'GET',
         headers,
         body: init.body,
       }, {
         allowPrivate: this.allowPrivate,
+        allowPrivateOrigins: this.internalOrigin ? [this.internalOrigin] : undefined,
         timeoutMs: 30_000,
         maxBytes: 8 * 1024 * 1024,
       })
@@ -234,7 +264,7 @@ export class HaloClient {
       permalink = current?.status?.permalink || current?.metadata?.annotations?.['storage.halo.run/uri'] || ''
     }
     if (!permalink) throw new ApiError(502, 'blog_attachment_failed', '个人博客附件尚未生成可访问地址，已停止发布')
-    return { name: attachment.metadata.name, permalink }
+    return { name: attachment.metadata.name, permalink: this.publicUrl(permalink)! }
   }
 
   async listTags(): Promise<HaloTag[]> {
@@ -269,11 +299,14 @@ export interface BlogDriver {
 }
 
 export class HaloBlogDriver implements BlogDriver {
-  constructor(private readonly allowPrivate = false) {}
+  constructor(
+    private readonly allowPrivate = false,
+    private readonly internalOrigins: HaloInternalOrigins = {},
+  ) {}
 
   async checkSession(credentials: BlogCredentials): Promise<{ identity: BlogIdentity }> {
     try {
-      const user = await new HaloClient(credentials, this.allowPrivate).currentUser()
+      const user = await new HaloClient(credentials, this.allowPrivate, this.internalOrigins).currentUser()
       return { identity: { accountId: user.metadata.name, name: user.spec?.displayName?.trim() || user.metadata.name } }
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) throw new ApiError(400, 'blog_url_invalid', '该地址不是可访问的 Halo 2.x 站点，请检查博客地址')
@@ -283,7 +316,7 @@ export class HaloBlogDriver implements BlogDriver {
   }
 
   async checkPublication(credentials: BlogCredentials, remoteId: string, title: string) {
-    const client = new HaloClient(credentials, this.allowPrivate)
+    const client = new HaloClient(credentials, this.allowPrivate, this.internalOrigins)
     let post: HaloPost
     try {
       post = await client.getPost(remoteId)
@@ -293,14 +326,14 @@ export class HaloBlogDriver implements BlogDriver {
       throw new ApiError(502, 'blog_check_failed', '重新核实个人博客结果未完成，请稍后重试或人工核实')
     }
     if (post.spec.title !== title) return { status: 'unknown' as const, url: null, message: '个人博客文章标题已变化，请到后台核对后选择人工核实结果' }
-    const permalink = blogPostUrl(client.baseUrl, post.status?.permalink)
+    const permalink = blogPostUrl(client.baseUrl, client.publicUrl(post.status?.permalink))
     if (post.spec.publish && post.status?.phase === 'PUBLISHED') return { status: 'published' as const, url: permalink, message: '已重新核实：个人博客确认该文章已发布' }
     if (!post.spec.publish && (!post.status?.phase || post.status.phase === 'DRAFT')) return { status: 'draft' as const, url: `${client.baseUrl}/console/posts/${remoteId}`, message: '个人博客仍有这份草稿。请确认未通过其他记录发布，再选择“已核实未发布，允许重试”' }
     return { status: 'unknown' as const, url: permalink, message: '个人博客文章状态暂无法确认，请到后台人工核对' }
   }
 
   async deleteDraft(credentials: BlogCredentials, remoteId: string) {
-    const client = new HaloClient(credentials, this.allowPrivate)
+    const client = new HaloClient(credentials, this.allowPrivate, this.internalOrigins)
     let post: HaloPost
     try {
       post = await client.getPost(remoteId)
@@ -324,7 +357,7 @@ export class HaloBlogDriver implements BlogDriver {
   }
 
   async publish(credentials: BlogCredentials, article: BlogArticle, mode: 'draft' | 'publish', progress: Parameters<BlogDriver['publish']>[3], resumeId?: string) {
-    const client = new HaloClient(credentials, this.allowPrivate)
+    const client = new HaloClient(credentials, this.allowPrivate, this.internalOrigins)
     let remoteId = resumeId || ''
     try {
       await client.currentUser()
@@ -360,7 +393,7 @@ export class HaloBlogDriver implements BlogDriver {
         }
         if (post.spec.title !== article.title) throw new ApiError(409, 'blog_draft_changed', '已有个人博客草稿标题已变更，已停止重试，请到博客后台核对')
         if (post.spec.publish && post.status?.phase === 'PUBLISHED') {
-          return { status: 'published' as const, remoteId, url: blogPostUrl(client.baseUrl, post.status.permalink)!, message: '个人博客该文章已发布，已关联原文章，未重复提交' }
+          return { status: 'published' as const, remoteId, url: blogPostUrl(client.baseUrl, client.publicUrl(post.status.permalink))!, message: '个人博客该文章已发布，已关联原文章，未重复提交' }
         }
         if (post.status?.phase !== 'DRAFT' && post.status?.phase !== undefined) throw new ApiError(409, 'blog_draft_changed', '已有个人博客文章状态已变更，已停止重试，请到博客后台核对')
         if (post.spec.publish) throw new ApiError(409, 'blog_draft_changed', '已有个人博客文章已提交发布，已停止重试，请到博客后台核对')
@@ -415,7 +448,7 @@ export class HaloBlogDriver implements BlogDriver {
       if (!published.spec.publish || published.status?.phase !== 'PUBLISHED' || !published.status.permalink) throw new ApiError(502, 'blog_publish_unverified', '个人博客尚未确认文章发布状态，请到博客后台核实，避免重复发布')
       const release = await client.getReleaseContent(remoteId)
       verifyBlogContent(body, release.content)
-      return { status: 'published' as const, remoteId, url: blogPostUrl(client.baseUrl, published.status.permalink)!, message: '已发布到个人博客，并核对文章内容与发布状态；未匹配的标签未写入博客' }
+      return { status: 'published' as const, remoteId, url: blogPostUrl(client.baseUrl, client.publicUrl(published.status.permalink))!, message: '已发布到个人博客，并核对文章内容与发布状态；未匹配的标签未写入博客' }
     } catch (error) {
       const code = error instanceof ApiError ? error.code : ''
       if (remoteId && !['blog_auth_failed', 'blog_not_found', 'blog_draft_missing', 'blog_draft_changed', 'blog_content_mismatch', 'blog_publish_unverified'].includes(code)) throw new ApiError(502, 'blog_result_uncertain', '个人博客草稿可能已创建，但后续步骤失败；请先查看博客草稿，避免重复发布')
@@ -429,4 +462,23 @@ export function blogPostUrl(baseUrl: string, permalink: string | null | undefine
   if (!permalink) return null
   if (/^https?:\/\//i.test(permalink)) return permalink
   return `${baseUrl.replace(/\/+$/, '')}${permalink.startsWith('/') ? '' : '/'}${permalink}`
+}
+
+function resolveHaloApiBase(baseUrl: string, internalOrigins: HaloInternalOrigins): { apiBaseUrl: string; internalOrigin: string | null } {
+  const publicOrigin = new URL(baseUrl).origin
+  for (const [publicKey, internalValue] of Object.entries(internalOrigins)) {
+    try {
+      if (new URL(publicKey).origin !== publicOrigin) continue
+      const internal = new URL(internalValue)
+      if (!['http:', 'https:'].includes(internal.protocol) || internal.username || internal.password) continue
+      const pathname = internal.pathname.replace(/\/+$/, '')
+      return {
+        apiBaseUrl: `${internal.origin}${pathname}`,
+        internalOrigin: internal.origin,
+      }
+    } catch {
+      // Ignore malformed entries; configuration parsing validates them in production.
+    }
+  }
+  return { apiBaseUrl: baseUrl, internalOrigin: null }
 }

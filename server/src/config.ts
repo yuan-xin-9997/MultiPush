@@ -40,6 +40,12 @@ export interface AppConfig {
   aiPoolDailyTokens: number
   /** Allow user-supplied URLs to reach loopback/private addresses (local modes only). */
   allowPrivateNetwork: boolean
+  /**
+   * Exact Halo API origin mapping: public blog origin -> internal API origin.
+   * Only the configured internal origin is exempted from the SSRF guard for
+   * Halo API requests; saved/public links keep using the public origin.
+   */
+  haloInternalOrigins: Record<string, string>
   /** Express trust proxy setting; production defaults to loopback (cloudflared/nginx). */
   trustProxy: boolean | number | string
   /** Registration requires a valid invite code (production unless explicitly bypassed). */
@@ -72,6 +78,7 @@ export interface ConfigOverrides {
   aiPoolDailyLimit?: number
   aiPoolDailyTokens?: number
   allowPrivateNetwork?: boolean
+  haloInternalOrigins?: Record<string, string>
   trustProxy?: boolean | number | string
   inviteCodeBypass?: boolean
   licenseRequired?: boolean
@@ -180,6 +187,47 @@ function parsePort(value: string | null, fallback: number): number {
 function normalizeBaseUrl(value: string | null): string | null {
   if (!value) return null
   return value.replace(/\/+$/, '')
+}
+
+/**
+ * Parse `MULTIPUSH_HALO_INTERNAL_ORIGINS` (JSON mapping of public origin to
+ * internal Halo API origin). Values must be bare HTTP(S) origins; paths,
+ * credentials, queries and fragments are rejected so the allowlist cannot be
+ * widened accidentally.
+ */
+export function parseHaloInternalOrigins(value: string | null): Record<string, string> {
+  if (!value) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    throw new Error('MULTIPUSH_HALO_INTERNAL_ORIGINS 必须是 JSON 对象')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('MULTIPUSH_HALO_INTERNAL_ORIGINS 必须是 JSON 对象')
+  }
+  const origins: Record<string, string> = {}
+  for (const [publicValue, internalValue] of Object.entries(parsed)) {
+    if (typeof internalValue !== 'string') throw new Error('MULTIPUSH_HALO_INTERNAL_ORIGINS 的值必须是地址字符串')
+    const publicOrigin = parseBareOrigin(publicValue)
+    const internalOrigin = parseBareOrigin(internalValue)
+    if (!publicOrigin || !internalOrigin) {
+      throw new Error('MULTIPUSH_HALO_INTERNAL_ORIGINS 的键值必须是无路径、无参数、无凭据的 HTTP(S) 地址')
+    }
+    origins[publicOrigin] = internalOrigin
+  }
+  return origins
+}
+
+function parseBareOrigin(value: string): string | null {
+  try {
+    const url = new URL(value.trim())
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null
+    if (url.pathname !== '/' || url.search || url.hash) return null
+    return url.origin
+  } catch {
+    return null
+  }
 }
 
 /** Parse `OPENCODE_GO_API_KEYS` (comma/whitespace separated), falling back to one key. */
@@ -312,6 +360,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
     aiPoolDailyLimit: overrides.aiPoolDailyLimit ?? parseNonNegativeInt(trimmedEnv('AI_POOL_DAILY_LIMIT'), 0),
     aiPoolDailyTokens: overrides.aiPoolDailyTokens ?? parseNonNegativeInt(trimmedEnv('AI_POOL_DAILY_TOKENS'), 0),
     allowPrivateNetwork: overrides.allowPrivateNetwork ?? (trimmedEnv('MULTIPUSH_ALLOW_PRIVATE_NETWORK') === '1' || desktopMode || nodeEnv !== 'production'),
+    haloInternalOrigins: overrides.haloInternalOrigins ?? parseHaloInternalOrigins(trimmedEnv('MULTIPUSH_HALO_INTERNAL_ORIGINS')),
     trustProxy: overrides.trustProxy ?? parseTrustProxy(trimmedEnv('TRUST_PROXY'), nodeEnv === 'production'),
     inviteCodeRequired,
     licenseRequired,

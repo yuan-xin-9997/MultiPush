@@ -1,7 +1,11 @@
 import dns from 'node:dns/promises'
 import http from 'node:http'
 import { once } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { downloadPublisherImage } from '../src/publisher-image'
 import { downloadWechatImage } from '../src/wechat-image'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7XkAAAAASUVORK5CYII=', 'base64')
@@ -52,5 +56,36 @@ it('pins public DNS, follows public redirects, and rejects private redirects, DN
   } finally {
     server.closeAllConnections()
     await new Promise<void>((done) => server.close(() => done()))
+  }
+})
+
+it('reads this deployment\'s own uploaded images from disk without network access', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'multipush-image-'))
+  const lookup = vi.spyOn(dns, 'lookup')
+  try {
+    writeFileSync(path.join(directory, 'own.png'), png)
+    const image = await downloadPublisherImage('https://publish.invalid/uploads/own.png', 'jianshu', {
+      uploadsDir: directory,
+      ownOrigins: ['https://publish.invalid'],
+    })
+    expect(image).toMatchObject({ name: 'own.png', mimeType: 'image/png' })
+    expect(image.buffer).toEqual(png)
+    expect(lookup).not.toHaveBeenCalled()
+
+    const relative = await downloadPublisherImage('/uploads/own.png', 'douban', { uploadsDir: directory })
+    expect(relative.buffer).toEqual(png)
+    await expect(downloadPublisherImage('https://publish.invalid/uploads/missing.png', 'jianshu', {
+      uploadsDir: directory,
+      ownOrigins: ['https://publish.invalid'],
+    })).rejects.toMatchObject({ code: 'jianshu_image_download' })
+    expect(lookup).not.toHaveBeenCalled()
+    lookup.mockRejectedValueOnce(new Error('no network in test'))
+    await expect(downloadPublisherImage('https://other.invalid/uploads/own.png', 'jianshu', {
+      uploadsDir: directory,
+      ownOrigins: ['https://publish.invalid'],
+    })).rejects.toMatchObject({ code: 'jianshu_image_download' })
+    expect(lookup).toHaveBeenCalledTimes(1)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
   }
 })

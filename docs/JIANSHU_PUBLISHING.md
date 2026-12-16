@@ -48,6 +48,7 @@ GET  /p/{slug}                                核对公开文章
 - 正文图片会先上传到简书图床：`token.json` 必须带 `filename`（七牛 key 会包含扩展名），上传表单必须包含 `token`、`key`、`file` 和 `x:protocol=https`。
 - 保存后会回读 `/author/notes/:id/content`；如果发现 Markdown 原文、没有富文本块或图片缺失，会停止发布并保留草稿。
 - 图片格式为 JPG/PNG/GIF/WebP（编辑器支持范围），单张不超过 5 MB。
+- 正文中指向本系统 `PUBLIC_BASE_URL/uploads/` 的自身上传图片直接读取 `DATA_DIR/uploads`，不依赖公网访问；其他外链图片仍需公网可访问。
 - 简书非会员每天公开文章数量有限；平台返回「每天只能发布」时会显示原文并停止，不会自动重试。
 - 未返回公开地址时标记「结果待核实」，先到简书后台核实。
 

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -230,5 +232,85 @@ describe('Halo SSRF guard', () => {
   it('allows private addresses only with the explicit local override', async () => {
     await expect(new HaloBlogDriver(true).checkSession({ baseUrl: 'http://127.0.0.1:1', token: 'token' }))
       .rejects.not.toMatchObject({ code: 'blog_url_blocked' })
+  })
+})
+
+async function startHaloMock() {
+  const requests: Array<{ method: string; url: string }> = []
+  let origin = ''
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? ''
+    requests.push({ method: req.method ?? 'GET', url })
+    const send = (body: unknown, status = 200) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (req.method === 'GET' && url === '/apis/api.console.halo.run/v1alpha1/users/-') {
+      send({ user: { metadata: { name: 'yuanxin' }, spec: { displayName: '管理员' } } })
+      return
+    }
+    if (req.method === 'POST' && url === '/apis/api.console.halo.run/v1alpha1/posts') {
+      let raw = ''
+      req.on('data', (chunk) => { raw += chunk })
+      req.on('end', () => {
+        const payload = JSON.parse(raw) as { post?: { spec?: Record<string, unknown> } }
+        send({ apiVersion: 'content.halo.run/v1alpha1', kind: 'Post', metadata: { name: 'post-1' }, spec: { ...payload.post?.spec, publish: false } })
+      })
+      return
+    }
+    if (req.method === 'PUT' && url.startsWith('/apis/api.console.halo.run/v1alpha1/posts/post-1/publish')) {
+      send({ metadata: { name: 'post-1' }, spec: { publish: true }, status: { phase: 'PUBLISHED', permalink: `${origin}/archives/post-1` } })
+      return
+    }
+    if (req.method === 'GET' && url === '/apis/content.halo.run/v1alpha1/posts/post-1') {
+      send({ metadata: { name: 'post-1' }, spec: { title: '测试标题', publish: true }, status: { phase: 'PUBLISHED', permalink: `${origin}/archives/post-1` } })
+      return
+    }
+    if (req.method === 'GET' && url === '/apis/api.console.halo.run/v1alpha1/posts/post-1/release-content') {
+      send({ content: '<p>正文内容</p>', raw: '<p>正文内容</p>', rawType: 'HTML' })
+      return
+    }
+    send({ title: 'Not Found' }, 404)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  origin = `http://127.0.0.1:${port}`
+  return {
+    origin,
+    requests,
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+describe('Halo internal API mapping', () => {
+  it('uses the mapped internal API while website permalinks stay on the public origin', async () => {
+    const mock = await startHaloMock()
+    try {
+      const publicBase = 'https://www.yuan-xin.top'
+      const driver = new HaloBlogDriver(false, { [publicBase]: mock.origin })
+      const session = await driver.checkSession({ baseUrl: publicBase, token: 'pat_local_test' })
+      expect(session.identity).toEqual({ accountId: 'yuanxin', name: '管理员' })
+      expect(mock.requests.some((request) => request.url === '/apis/api.console.halo.run/v1alpha1/users/-')).toBe(true)
+
+      await expect(driver.checkSession({ baseUrl: mock.origin, token: 'pat_local_test' })).rejects.toMatchObject({ code: 'blog_url_blocked' })
+
+      const result = await driver.publish({ baseUrl: publicBase, token: 'pat_local_test' }, {
+        title: '测试标题',
+        html: '<p>正文内容</p>',
+        tags: [],
+        images: new Map(),
+        slugSeed: 'seed',
+      }, 'publish', () => {})
+      expect(result.remoteId).toBe('post-1')
+      expect(result.url).toBe('https://www.yuan-xin.top/archives/post-1')
+      expect(result.url).not.toContain('127.0.0.1')
+    } finally {
+      await mock.close()
+    }
   })
 })

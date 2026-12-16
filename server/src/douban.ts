@@ -340,7 +340,10 @@ export class DoubanService {
     try {
       for (const [index, src] of article.external.entries()) {
         this.database.updateDoubanPublication(userId, id, { message: `正在读取并上传正文图片 ${index + 1}/${article.external.length}` })
-        article.images.set(src, await downloadPublisherImage(src, 'douban'))
+        article.images.set(src, await downloadPublisherImage(src, 'douban', {
+          uploadsDir: this.config.uploadsDir,
+          ownOrigins: [this.config.publicBaseUrl],
+        }))
       }
       const result = await this.driver.publish(state, article, progress => { this.database.updateDoubanPublication(userId, id, { message: progress.message }) })
       const account = this.database.getDoubanAccount(userId)

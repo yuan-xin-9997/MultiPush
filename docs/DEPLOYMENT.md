@@ -132,6 +132,14 @@ sudo chmod 600 /opt/MultiPush/.env
 
 `EnvironmentFile` 使用 systemd 语法，不是 shell 脚本：不要写 `export`；含空格的值需要加引号。`.env` 中的同名变量会覆盖 unit 的 `Environment=` 设置，因此不要随意修改 `PORT`/`DATA_DIR`/`WEB_DIST`。
 
+**内网 Halo API（可选）**：若 Halo 的公开域名只能访问网页、API 仅可经内网访问，在 `/opt/MultiPush/.env` 增加精确映射，而不是开启全局私网访问：
+
+```bash
+MULTIPUSH_HALO_INTERNAL_ORIGINS={"https://www.yuan-xin.top":"http://192.168.0.100:8090"}
+```
+
+仅该公开源站的 Halo API 请求走内网源站；保存的博客地址和文章永久链接仍为公开地址。不要同时设置 `MULTIPUSH_ALLOW_PRIVATE_NETWORK=1`。修改后执行 `sudo systemctl restart multipush.service`。
+
 **桌面版许可证（可选）**：给桌面版签发许可证需要在这台服务器上配置 Ed25519 私钥：
 
 ```bash

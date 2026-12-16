@@ -214,7 +214,10 @@ export class JianshuService {
     const images = new Map<string, import('./publisher-image').PublisherImage>()
     for (const src of prepared.images) {
       try {
-        const image = await downloadPublisherImage(src, 'jianshu')
+        const image = await downloadPublisherImage(src, 'jianshu', {
+          uploadsDir: this.config.uploadsDir,
+          ownOrigins: [this.config.publicBaseUrl],
+        })
         if (image.buffer.length > 5 * 1024 * 1024) throw new Error('图片超过简书 5 MB 上限')
         images.set(src, image)
       } catch (error) {

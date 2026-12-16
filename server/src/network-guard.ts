@@ -50,6 +50,12 @@ export function isPublicAddress(address: string): boolean {
 export interface GuardOptions {
   /** Development / desktop override; production must leave this false. */
   allowPrivate?: boolean
+  /**
+   * Exact origins explicitly allowed to resolve to private addresses. Unlike
+   * `allowPrivate`, this does not loosen validation for any other target,
+   * including redirect hops.
+   */
+  allowPrivateOrigins?: string[]
   maxRedirects?: number
   timeoutMs?: number
   maxBytes?: number
@@ -101,6 +107,18 @@ export function validateHttpUrl(input: string | URL): URL {
     throw new NetworkGuardError('protocol', '地址不能包含用户名或密码')
   }
   return url
+}
+
+function privateOriginAllowed(url: URL, options: GuardOptions): boolean {
+  if (options.allowPrivate === true) return true
+  if (!options.allowPrivateOrigins?.length) return false
+  return options.allowPrivateOrigins.some((origin) => {
+    try {
+      return validateHttpUrl(origin).origin === url.origin
+    } catch {
+      return false
+    }
+  })
 }
 
 async function resolveAddresses(url: URL, allowPrivate: boolean): Promise<Array<{ address: string; family: number }>> {
@@ -211,7 +229,6 @@ export async function guardedRequest(
     const mocked = await testTransport(input, init, options)
     if (mocked) return mocked
   }
-  const allowPrivate = options.allowPrivate === true
   const maxRedirects = Math.max(0, Math.min(5, options.maxRedirects ?? 3))
   const maxBytes = Math.max(1024, options.maxBytes ?? 8 * 1024 * 1024)
   const timeoutMs = Math.max(1000, options.timeoutMs ?? 30_000)
@@ -224,7 +241,7 @@ export async function guardedRequest(
   }
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const addresses = await resolveAddresses(url, allowPrivate)
+    const addresses = await resolveAddresses(url, privateOriginAllowed(url, options))
     const response = await requestOnce(url, addresses, method, headers, body, timeoutMs, maxBytes, init.signal)
     const location = response.headers.location
     if ([301, 302, 303, 307, 308].includes(response.status) && location) {
@@ -255,6 +272,6 @@ export async function guardedRequest(
 /** Validate an address without performing a request (DNS is resolved and pinned). */
 export async function assertPublicHttpUrl(input: string | URL, options: GuardOptions = {}): Promise<URL> {
   const url = validateHttpUrl(input)
-  await resolveAddresses(url, options.allowPrivate === true)
+  await resolveAddresses(url, privateOriginAllowed(url, options))
   return url
 }

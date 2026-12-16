@@ -16,6 +16,14 @@
 3. 地址应填写 Halo 实际对外提供 API 的源站。系统会跟随一次首页重定向以采用规范域名；若站点会把 `https://yuan-xin.top` 重定向到 `https://www.yuan-xin.top`，直接填写 `https://www.yuan-xin.top` 最稳妥，因为跨域重定向会丢失认证头。
 4. 系统调用 `GET /apis/api.console.halo.run/v1alpha1/users/-` 验证令牌，验证通过后才保存连接。
 
+若 Halo 的 API 只能从服务器内网访问、但博客有公开域名，可在部署环境用 `MULTIPUSH_HALO_INTERNAL_ORIGINS` 配置精确映射：
+
+```bash
+MULTIPUSH_HALO_INTERNAL_ORIGINS={"https://www.yuan-xin.top":"http://192.168.0.100:8090"}
+```
+
+配置后，只有该公开源站的 API 请求改走内网源站，保存的博客地址、控制台链接与文章永久链接仍使用公开地址；其他私网目标和重定向仍受 SSRF 防护限制。不要为此开启 `MULTIPUSH_ALLOW_PRIVATE_NETWORK`。
+
 每个 MultiPush 用户保存一套独立的博客地址和令牌。令牌使用 AES-256-GCM 加密后写入 `blog_accounts`，加密绑定 MultiPush 用户 ID，密钥位于 `DATA_DIR/.blog-session-key`。令牌不会返回浏览器，也不会写入日志或发布记录。断开连接只删除本系统保存的地址和令牌，不撤销 Halo 中的令牌，也不会删除博客文章；需要撤销令牌时请在 Halo 后台操作。
 
 ## 正文与图片
@@ -23,8 +31,9 @@
 - 使用当前用户保存的个人博客独立排版；原文已修改或删除时，要求重新生成排版。
 - 标题 1–120 字，正文 HTML 最多 1 MB、图片最多 200 张。支持每张最多 10 MB 的 PNG/JPEG/GIF/WebP。
 - 当前不发布视频、音频、SVG 和 iframe；编辑器中的这些内容会在发布前被拒绝。
-- 正文图片先校验素材归属与实际文件格式；外链图片按公网 DNS 校验后下载，不携带登录凭据、不访问内网。
+- 正文图片先校验素材归属与实际文件格式；外链图片按公网 DNS 校验后下载，不携带登录凭据、不访问内网。指向本系统 `PUBLIC_BASE_URL/uploads/` 的自身上传图片直接读取 `DATA_DIR/uploads`，不发起公网下载。
 - 图片通过 Halo Console 附件上传接口转存到博客附件库，正文中的图片地址替换为 Halo 返回的 `/upload/...` 永久链接；封面同样转存。
+- Halo 返回的内部源站绝对图片/文章链接在保存前会归一化为公开博客地址。
 - 正文会去掉内联样式、编辑器 class、重复的页面级 H1 和自动目录，保留标题层级、列表、引用、代码、表格、链接和图片。
 - 先读取 Halo 已有标签并按显示名匹配，只写入已有标签，避免自动创建大量标签；未匹配的标签不会发布。
 

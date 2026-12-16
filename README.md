@@ -43,7 +43,7 @@
 - **豆瓣发布（实验性）**：豆瓣没有官方开放写接口，系统使用已登录浏览器会话发布日记；网页端无草稿箱，支持保存 MultiPush 本地草稿；二维码登录、正文图片转存、可见范围、标签、发布记录与结果自动复查。详见 [豆瓣发布说明](docs/DOUBAN_PUBLISHING.md)。
 - **掘金发布**：掘金扫码登录，选择分类与最多 5 个标签，支持保存草稿或直接发布；发布记录与结果自动复查（只核实不重发）。详见 [掘金发布说明](docs/JUEJIN_PUBLISHING.md)。
 - **CSDN 发布**：微信扫码登录 CSDN，自动导入 Markdown、填写标题与标签，支持保存草稿或直接发布；发布记录与结果自动复查（只核实不重发）。详见 [CSDN 发布说明](docs/CSDN_PUBLISHING.md)。
-- **简书发布**：支持官方微信扫码登录（也支持粘贴浏览器 Cookie），不保存密码；支持保存到默认文集草稿或公开发布，发布记录与结果自动复查（只核实不重发）。详见 [简书发布说明](docs/JIANSHU_PUBLISHING.md)。
+- **简书发布**：支持官方微信扫码登录（也支持粘贴浏览器 Cookie），不保存密码；支持保存到默认文集草稿或公开发布，发布记录与结果自动复查（只核实不重发）；指向本系统上传目录的图片直接从本地读取。详见 [简书发布说明](docs/JIANSHU_PUBLISHING.md)。
 - **V2EX 发布**：生成 V2EX 主题 Markdown（标题 ≤120 字、正文 ≤20000 字符，不支持视频），连接浏览器 Cookie 后选择节点发布公开主题；V2EX 没有官方写 API，也支持复制 Markdown 和打开官方发帖页手动发布；发布结果待核实时自动复查。详见 [V2EX 发布说明](docs/V2EX_PUBLISHING.md)。
 - **发布记录删除**：所有平台的发布记录都支持删除草稿和失败记录；微信公众号、公众号贴图、知乎、少数派、个人博客、掘金、CSDN、简书会同步删除平台后台草稿。微博、豆瓣的草稿只存在于本系统；抖音、今日头条、百家号（平台接口限制）和小红书（自动化已停用）只清理本地记录，平台草稿需到对应后台删除。已发布、处理中和结果待核实记录在所有平台都不允许删除，已发布内容不会被自动下架或删除。
 - **AI 创作**：AI 创作页可按账号配置 OpenAI 兼容大模型接口、模型与 API Key；对话中可读取知识库、内容、素材、渲染和发布记录，并通过工具写文章、生成多平台排版、保存草稿、正式发布及创建批量任务；支持通过工具操控视频内容的剪辑时间线（修剪、调序、增删片段、导出成片）；对话支持上传图片/视频（自动进素材库、可视觉识别、一键插入文章或建视频时间线）与文本文档（全文作为写作素材）。
@@ -117,6 +117,7 @@ npm start
 | `WEB_DIST` | `./web/dist` | 前端构建产物 |
 | `JWT_SECRET` | 自动生成 | 未设置时写入 `DATA_DIR/.jwt-secret` |
 | `PUBLIC_BASE_URL` | 请求 Host | 渲染结果中的媒体绝对地址 |
+| `MULTIPUSH_HALO_INTERNAL_ORIGINS` | 未设置 | Halo 公开源站到内网 API 源站的精确 JSON 映射，例如 `{"https://www.yuan-xin.top":"http://192.168.0.100:8090"}`；仅 API 走内网，保存的文章链接仍用公开源站 |
 | `FFMPEG_PATH` | `ffmpeg` | 视频剪辑导出使用的 ffmpeg 绝对路径（默认从 PATH 查找） |
 | `FFPROBE_PATH` | `ffprobe` | 视频元数据探测使用的 ffprobe 绝对路径 |
 | `DOUYIN_BROWSER_PATH` | 自动探测 | 抖音发布使用的 Chrome / Chromium 路径 |
@@ -136,7 +137,7 @@ npm start
 | `AI_POOL_DAILY_LIMIT` | `0` | 非管理员每天服务器池请求上限，0 为不限额 |
 | `AI_POOL_DAILY_TOKENS` | `0` | 非管理员每天服务器池 Token 上限（输入+输出），0 为不限额 |
 | `LOGIN_MAX_FAILURES` | `8` | 单账号 15 分钟登录失败上限 |
-| `MULTIPUSH_ALLOW_PRIVATE_NETWORK` | `0` | 是否允许用户 URL 访问内网/本机（仅本地调试） |
+| `MULTIPUSH_ALLOW_PRIVATE_NETWORK` | `0` | 是否允许用户 URL 访问内网/本机（仅本地调试；内网 Halo 请用 `MULTIPUSH_HALO_INTERNAL_ORIGINS`，不要全局开启） |
 | `TRUST_PROXY` | 生产 `loopback` | 反向代理场景的客户端 IP 解析方式 |
 | `MULTIPUSH_<PLATFORM>_DAILY_PUBLISH_LIMIT` | 平台默认 | 滚动 24 小时最多提交篇数 |
 | `MULTIPUSH_<PLATFORM>_LOGIN_COOLDOWN_MS` | 平台默认 | 两次登录尝试的最小间隔 |
@@ -153,6 +154,8 @@ npm start
 | `AI_DEFAULT_MODEL` | `deepseek-v4.1-flash` | 旧版默认模型名称 |
 | `AI_DEFAULT_LABEL` | `OpenCode Go` | 旧版 AI 页面显示的默认配置名称 |
 | `WECHAT_BROWSER_PATH` | 自动探测 | 服务器 Chrome / Chromium 可执行文件绝对路径 |
+
+发布时，指向 `PUBLIC_BASE_URL/uploads/<文件名>` 的自身上传图片会直接读取 `DATA_DIR/uploads`，不再经公网下载；`/uploads/` 相对地址同样按本地上传处理。其他外链图片仍需满足公网 SSRF 校验。
 
 数据目录结构：
 

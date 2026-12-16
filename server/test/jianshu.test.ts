@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,10 +15,11 @@ const cleanups: Array<() => Promise<void> | void> = []
 const state = { cookies: [{ name: 'remember_user_token', value: 'jianshu-session', domain: '.jianshu.com', path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' as const }], origins: [] }
 const identity = { accountId: 'jianshu-hash', name: '简书作者' }
 const slug = 'abcd1234efgh'
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7XkAAAAASUVORK5CYII=', 'base64')
 
-function setup() {
+function setup(options: { publicBaseUrl?: string; baseUrl?: string } = {}) {
   const directory = mkdtempSync(path.join(tmpdir(), 'multipush-jianshu-'))
-  const config = loadConfig({ dataDir: directory, nodeEnv: 'test' })
+  const config = loadConfig({ dataDir: directory, nodeEnv: 'test', ...(options.publicBaseUrl ? { publicBaseUrl: options.publicBaseUrl } : {}) })
   let database: Database = openDatabase(path.join(directory, 'test.sqlite'))
   const alice = database.createUser({ username: 'alice', email: 'a@example.com', displayName: 'Alice', passwordHash: 'hash' })
   const bob = database.createUser({ username: 'bob', email: 'b@example.com', displayName: 'Bob', passwordHash: 'hash' })
@@ -41,11 +42,11 @@ function setup() {
   const key = loadPublisherKey(directory, 'jianshu')
   const article = async (html = '<h2>小节</h2><p>正文内容</p>', title = '简书测试文章') => {
     const content: ContentDetail = database.createContent(alice.id, { title, contentHtml: html, contentJson: {}, excerpt: '', bookId: null, coverImage: null, tags: ['读书'], status: 'ready', favorite: false, wordCount: 4, imageCount: 0, videoCount: 0 })
-    const [result] = await renderPlatforms({ content, platforms: ['jianshu'], options: {}, authorName: 'Alice', baseUrl: 'http://127.0.0.1:34080' })
+    const [result] = await renderPlatforms({ content, platforms: ['jianshu'], options: {}, authorName: 'Alice', baseUrl: options.baseUrl ?? 'http://127.0.0.1:34080' })
     return database.createRender(alice.id, { contentId: content.id, contentTitle: content.title, platforms: ['jianshu'], options: {}, results: [result] })
   }
   cleanups.push(async () => { await service.close(); database.close(); rmSync(directory, { recursive: true, force: true }) })
-  return { directory, database, service, alice, bob, driver, attempt, article, key, restart: async () => { await service.close(); database.close(); database = openDatabase(path.join(directory, 'test.sqlite')); return database } }
+  return { directory, config, database, service, alice, bob, driver, attempt, article, key, restart: async () => { await service.close(); database.close(); database = openDatabase(path.join(directory, 'test.sqlite')); return database } }
 }
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 const finish = async (service: JianshuService, owner: string, id: string) => {
@@ -115,6 +116,19 @@ describe('Jianshu publishing', () => {
     await expect(service.publish(alice.id, { renderId: render.id, mode: 'draft' })).rejects.toMatchObject({ code: 'jianshu_result_uncertain' })
     await service.resolve(alice.id, publication.id, { action: 'published', articleUrl: `https://www.jianshu.com/p/${slug}` })
     expect(service.get(alice.id, publication.id)).toMatchObject({ status: 'published' })
+  })
+
+  it('reads its own public upload images from local files', async () => {
+    const { service, alice, driver, article, config } = setup({ publicBaseUrl: 'https://publish.invalid', baseUrl: 'https://publish.invalid' })
+    await service.connect(alice.id, { cookie: 'remember_user_token=jianshu-session' })
+    writeFileSync(path.join(config.uploadsDir, 'jianshu-own.png'), png)
+    const src = 'https://publish.invalid/uploads/jianshu-own.png'
+    const render = await article(`<h2>小节</h2><p>正文</p><p><img src="${src}"></p>`)
+    const publication = await service.publish(alice.id, { renderId: render.id, mode: 'publish' })
+    expect(await finish(service, alice.id, publication.id)).toMatchObject({ status: 'published' })
+    const sent = driver.publish.mock.calls[0][1]
+    expect(sent.images.get(src)).toMatchObject({ name: 'jianshu-own.png', mimeType: 'image/png' })
+    expect(sent.images.get(src)?.buffer).toEqual(png)
   })
 
   it('deletes a draft remotely and never removes published records', async () => {

@@ -186,7 +186,7 @@ export function createApp(config: AppConfig, database: Database, wechatDriver?: 
   app.locals.douyin = douyin
   const sspai = new SspaiService(database, config, sspaiDriver ?? new PlaywrightSspaiDriver())
   app.locals.sspai = sspai
-  const blog = new BlogService(database, config, blogDriver ?? new HaloBlogDriver())
+  const blog = new BlogService(database, config, blogDriver ?? new HaloBlogDriver(config.allowPrivateNetwork, config.haloInternalOrigins))
   app.locals.blog = blog
   const batch = new BatchService(database, config, wechat, zhihu, sspai, blog, weibo, toutiao, douban, juejin, jianshu, csdn)
   app.locals.batch = batch

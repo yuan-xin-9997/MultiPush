@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -25,9 +25,9 @@ const identity = { accountId: '123456789', name: '豆瓣用户' }
 const noteUrl = 'https://www.douban.com/topic/987654321/'
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7XkAAAAASUVORK5CYII='
 
-function setup() {
+function setup(options: { publicBaseUrl?: string; baseUrl?: string } = {}) {
   const directory = mkdtempSync(path.join(tmpdir(), 'multipush-douban-'))
-  const config = loadConfig({ dataDir: directory, nodeEnv: 'test' })
+  const config = loadConfig({ dataDir: directory, nodeEnv: 'test', ...(options.publicBaseUrl ? { publicBaseUrl: options.publicBaseUrl } : {}) })
   let database: Database = openDatabase(path.join(directory, 'test.sqlite'))
   const alice = database.createUser({ username: 'alice', email: 'a@example.com', displayName: 'Alice', passwordHash: 'hash' })
   const bob = database.createUser({ username: 'bob', email: 'b@example.com', displayName: 'Bob', passwordHash: 'hash' })
@@ -44,7 +44,7 @@ function setup() {
   database.saveDoubanAccount(alice.id, { ...identity, encryptedSession: encryptPublisherSession(state, key, alice.id), status: 'connected', checkedAt: new Date().toISOString() })
   const article = async (html = '<h2>标题</h2><p>正文内容</p>', title = '豆瓣日记测试文章') => {
     const content: ContentDetail = database.createContent(alice.id, { title, contentHtml: html, contentJson: {}, excerpt: '', bookId: null, coverImage: null, tags: ['读书', '日记'], status: 'ready', favorite: false, wordCount: 4, imageCount: 0, videoCount: 0 })
-    const [result] = await renderPlatforms({ content, platforms: ['douban'], options: {}, authorName: 'Alice', baseUrl: 'http://127.0.0.1:34080' })
+    const [result] = await renderPlatforms({ content, platforms: ['douban'], options: {}, authorName: 'Alice', baseUrl: options.baseUrl ?? 'http://127.0.0.1:34080' })
     return database.createRender(alice.id, { contentId: content.id, contentTitle: content.title, platforms: ['douban'], options: {}, results: [result] })
   }
   cleanups.push(async () => { await service.close(); database.close(); rmSync(directory, { recursive: true, force: true }) })
@@ -97,6 +97,18 @@ describe('Douban publishing', () => {
     expect(sent.tags).toEqual(['旅行', '摄影'])
     expect(sent.images.size).toBe(1)
     expect([...sent.images.values()][0].buffer.length).toBeGreaterThan(0)
+  })
+
+  it('reads its own public upload images from local files', async () => {
+    const { service, alice, driver, article, config } = setup({ publicBaseUrl: 'https://publish.invalid', baseUrl: 'https://publish.invalid' })
+    writeFileSync(path.join(config.uploadsDir, 'douban-own.png'), Buffer.from(png, 'base64'))
+    const src = 'https://publish.invalid/uploads/douban-own.png'
+    const render = await article(`<p>正文</p><figure><img src="${src}" alt="图"></figure>`, '带图日记')
+    const publication = await service.publish(alice.id, { renderId: render.id })
+    expect((await finish(service, alice.id, publication.id)).status).toBe('published')
+    const sent = driver.publish.mock.calls[0][1]
+    expect(sent.images.get(src)).toMatchObject({ name: 'douban-own.png', mimeType: 'image/png' })
+    expect(sent.images.get(src)?.buffer).toEqual(Buffer.from(png, 'base64'))
   })
 
   it('rejects cross-user renders and blocks new publishes while a result is uncertain', async () => {

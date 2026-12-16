@@ -51,7 +51,7 @@ node scripts/cloudflare-login-ratelimit.mjs --apply
 - 连接时固定已校验的 DNS 结果，降低 DNS rebinding 风险；每次重定向重新校验并丢弃跨域认证头；
 - 限制响应大小与超时。
 
-生产环境默认禁止私网目标。确需连接局域网 Halo 或局域网模型网关时，显式设置 `MULTIPUSH_ALLOW_PRIVATE_NETWORK=1`，并接受相应风险。
+生产环境默认禁止私网目标。确需连接局域网 Halo 时，使用 `MULTIPUSH_HALO_INTERNAL_ORIGINS` 为公开博客源站配置精确的内网 API 源站映射（JSON）；仅映射中的精确 origin 放行，其他私网目标与重定向仍会被拦截，保存和展示的文章永久链接保持公开地址。不要为了内网 Halo 全局开启 `MULTIPUSH_ALLOW_PRIVATE_NETWORK=1`；该开关会放宽所有受控 URL 的私网限制，仅用于本地调试或桌面版。局域网模型网关等非 Halo 目标如确需放开，必须单独评估风险后显式设置。
 
 ## AI 额度与使用范围
 

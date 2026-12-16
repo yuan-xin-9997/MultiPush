@@ -46,4 +46,35 @@ describe('network guard', () => {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
+
+  it('allows only exact origins listed in allowPrivateOrigins, including redirect hops', async () => {
+    let port = 0
+    const server = http.createServer((req, res) => {
+      if (req.url === '/redirect') {
+        res.writeHead(302, { Location: `http://127.0.0.2:${port}/` })
+        res.end()
+        return
+      }
+      if (req.url === '/same-origin-redirect') {
+        res.writeHead(302, { Location: '/' })
+        res.end()
+        return
+      }
+      res.end('ok')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    port = typeof address === 'object' && address ? address.port : 0
+    const origin = `http://127.0.0.1:${port}`
+    try {
+      await expect(assertPublicHttpUrl(`http://127.0.0.2:${port}/`, { allowPrivateOrigins: [origin] })).rejects.toMatchObject({ code: 'blocked' })
+      const response = await guardedRequest(`${origin}/`, {}, { allowPrivateOrigins: [origin] })
+      expect(response.body.toString()).toBe('ok')
+      const redirected = await guardedRequest(`${origin}/same-origin-redirect`, {}, { allowPrivateOrigins: [origin] })
+      expect(redirected.body.toString()).toBe('ok')
+      await expect(guardedRequest(`${origin}/redirect`, {}, { allowPrivateOrigins: [origin] })).rejects.toMatchObject({ code: 'blocked' })
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
 })
